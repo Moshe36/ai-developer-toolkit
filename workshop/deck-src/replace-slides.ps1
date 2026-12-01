@@ -10,7 +10,7 @@ param(
   [Parameter(Mandatory)][string]$Built,
   [Parameter(Mandatory)][string]$Title,
   [Parameter(Mandatory)][int]$At,
-  [ValidateSet("Replace", "Insert")][string]$Mode = "Replace",
+  [ValidateSet("Replace", "Insert")][string]$Mode = "Insert",
   [string]$Deck = (Join-Path $PSScriptRoot "..\agentic-workshop.pptx")
 )
 $ErrorActionPreference = "Stop"

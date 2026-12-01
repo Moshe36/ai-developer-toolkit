@@ -2492,4 +2492,218 @@ done`, 10.5);
   s.addNotes("Open the floor. Point to the repositories and the workshop toolkit for later reference.");
 }
 
+// ---- Exercise-driven structure (chapters from workshop-guideline.md) ----
+
+function exerciseStep(o) {
+  const s = content(o.title, o.lead, o.section);
+  numberedRows(s, o.steps, { x: M, y: 2.05, step: 0.66, w: 6.6, size: 15 });
+  labelled(s, { x: 8.0, y: 1.95, w: CW - 7.4, h: 2.55, title: "You measure", rows: o.measure, size: 13.5 });
+  chip(s, 8.0, 4.7, CW - 7.4, 0.5, "Work with any framework: A · B · C · D", C.soft, C.ink, 13);
+  placeholder(s, M, 5.45, CW, 1.2, o.ph);
+  s.addNotes(o.notes);
+}
+
+// Opening: the exercise
+{
+  const s = content("The exercise", "One existing Spring Boot service, one feature, delivered in parts. Every chapter adds the next part.", "Opening");
+  table(s, ["Step", "After chapter", "What you do"], [
+    ["0", "Opening", "Warm-up: the first part, the way you usually work"],
+    ["1", "Context", "Continue from a heavy session, then from a fresh one"],
+    ["2", "Requirements and design", "Brief, questions, plan, pair review, then code"],
+    ["3", "Standards", "Teach the agent this codebase, then code"],
+    ["4", "Evaluations", "Break the agent's code, then add a gate"],
+    ["5", "Closing", "The last part, with the framework you choose"],
+  ], { x: M, y: 1.95, w: 7.6, colW: [0.8, 2.4, 4.4], size: 13.5, boldFirst: true });
+  card(s, { x: 8.45, y: 1.95, w: CW - 7.85, h: 2.35, title: "Why existing code", body: ["A strong model can one-shot a greenfield task.", "Real work is changing code that already has rules, tests and history."], size: 14 });
+  card(s, { x: 8.45, y: 4.45, w: CW - 7.85, h: 2.2, title: "Why one exercise", body: ["Each step is compared with your previous one.", "You already know the code, so you can judge the result."], size: 14 });
+  s.addNotes("Introduce the exercise before anything else, so every chapter has a place to land. The codebase is an existing Spring Boot service: brownfield on purpose, because strong models one-shot greenfield tasks and that teaches nothing. The same exercise runs all day; people who learn its tricks are trusted not to feed the answer to their agent. React comes in a later workshop. PLACEHOLDER: replace the step descriptions with the real parts once the exercise is designed.");
+}
+
+// Opening: scoring
+{
+  const s = content("Score your own work", "After every step you run one script. It tells you how correct, how clean and how expensive the agent's work was.", "Opening");
+  const cols = [
+    ["Correctness", "Hidden acceptance tests, written in Gherkin. Your agent never sees them.", "Did it do what the feature needs?"],
+    ["Quality", "Static analysis: complexity, lint, our conventions.", "Would you approve it in review?"],
+    ["Cost", "Tokens and money, from the Activity Tracking Kit.", "What did the result cost?"],
+  ];
+  cols.forEach((c, i) => {
+    const w = (CW - 0.6) / 3;
+    box(s, M + i * (w + 0.3), 1.95, w, 2.95, C.tint);
+  });
+  cols.forEach((c, i) => {
+    const w = (CW - 0.6) / 3;
+    const x = M + i * (w + 0.3);
+    circle(s, x + 0.2, 2.15, 0.6, i + 1);
+    s.addText([{ text: c[0], options: { bold: true, fontSize: 19, color: C.ink, breakLine: true } }, { text: c[1], options: { fontSize: 14, color: C.ink, breakLine: true } }, { text: c[2], options: { fontSize: 14, italic: true, color: C.green, paraSpaceBefore: 8 } }], { x: x + 0.05, y: 2.9, w: w - 0.1, h: 1.9, fontFace: BF, valign: "top", margin: 8 });
+  });
+  placeholder(s, M, 5.15, CW, 1.5, "The scoring command, a sample report, and where to record your row.");
+  s.addNotes("Participants score themselves after every exercise step, so every claim in the workshop is backed by a number they produced. Correctness comes from hidden Gherkin acceptance tests (Tom's idea); the participant's agent never sees them, and we don't guard against leaks because nobody gains from cheating. Quality comes from static analysis. Cost comes from the company's Activity Tracking Kit, which still needs to be verified in practice. The numbers are learning evidence, not a benchmark: single runs are noisy, so the room looks at them together.");
+}
+
+// Frameworks: practice map
+{
+  const s = content("Same practices, packaged differently", "Each framework automates some of the practices we teach today. None of them replaces your judgement.", "Frameworks");
+  table(s, ["Practice", "A · Native", "B · Stack-aware", "C · Superpowers", "D · Agentcraft"], [
+    ["Clarify requirements", "You ask", "grill-me", "brainstorming", "grill-me"],
+    ["Design and plan", "Built-in plan mode", "Plan, then plan-reviewer", "writing-plans", "/planner for larger work"],
+    ["Our standards", "Your instructions", "Stack skills for React and Spring Boot", "General rules in its skills", "Language-agnostic standards"],
+    ["Tests first", "If you ask", "If you ask", "test-driven-development", "Behaviour proof at verification"],
+    ["Review", "You", "Targeted reviewer agents", "Review after each task and at the end", "Scope review, then quality review"],
+    ["Fresh context", "You start new sessions", "Reviewers run as subagents", "A fresh subagent per task", "A fresh session per role"],
+  ], { x: M, y: 1.95, w: CW, colW: [2.35, 2.2, 2.55, 2.55, 2.483], size: 12.5, boldFirst: true });
+  s.addNotes("This is the bridge between the frameworks and the chapters. Every row is a practice from the old world that has its own chapter today. Read across a row to see how each framework handles it, and down a column to see what a framework does for you and what it leaves to you. Native leaves almost everything to you, which is fine when you apply the practices yourself. Participants can pick any framework at any exercise step, so this table helps them choose.");
+}
+
+// Context: exercise step
+exerciseStep({
+  title: "Exercise step 1 · Context", lead: "Continue the same task twice: once in a heavy session, once in a fresh session after a handoff.", section: "Context",
+  steps: ["Open the provided session: it is already full of earlier work.", "Ask it to continue with the next part. Score the result.", "Ask it for a handoff summary.", "Start a fresh session with only the summary. Do the same part again.", "Score again and compare."],
+  measure: [["Tokens", "per run, heavy vs. fresh"], ["Cost", "per run"], ["Correctness", "hidden tests, both runs"]],
+  ph: "How to load the provided session in OpenCode and Copilot CLI, and the exercise part to continue.",
+  notes: "The context chapter's theory becomes visible here. The heavy session carries a lot of history, so every request resends it: more tokens, more cost, and more distractors. The fresh session starts from a handoff summary only. Ask participants to predict which run is cheaper and which is more correct before they score. Loading a pre-filled session is a convenience; if it doesn't work in a harness, give a long context file instead.",
+});
+
+// Requirements: exercise step
+exerciseStep({
+  title: "Exercise step 2 · Requirements and design", lead: "Settle what to build before the agent writes code. Then let a colleague review your plan.", section: "Requirements and design",
+  steps: ["Write a brief: goal, context, boundaries, success, verification.", "Let the agent ask its questions. Answer from your own judgement.", "Ask for a plan. Don't let it code yet.", "Swap plans with your neighbour and review each other's.", "Implement, then score."],
+  measure: [["Correctness", "vs. your warm-up"], ["Rework", "how many times you corrected it"], ["Plan review", "what your neighbour found"]],
+  ph: "The exercise part for this step, and a brief template.",
+  notes: "Requirements and design review, applied to an agent. The point is that the decisions happen before the code, where they're cheap to change. The pair review gets people talking and shows that a second pair of eyes catches gaps in a plan just as it does in code. Compare the score with the warm-up, and ask who needed fewer corrections.",
+});
+
+// Standards: exercise step
+exerciseStep({
+  title: "Exercise step 3 · Standards", lead: "Onboard the agent once: write down this codebase's conventions so you don't repeat them every session.", section: "Standards",
+  steps: ["Find two or three conventions in the codebase the agent got wrong so far.", "Write them as an instruction or a skill.", "Check that the agent loads it.", "Implement the next part, then score."],
+  measure: [["Quality", "static analysis, with vs. without"], ["Conventions", "violations before and after"], ["Correctness", "hidden tests"]],
+  ph: "The exercise part for this step, and where instructions and skills go in each harness.",
+  notes: "Coding standards and onboarding, applied to an agent. Participants turn what they've seen the agent get wrong into a reusable instruction or skill. The quality score should move; if it doesn't, ask whether the guidance actually loaded and whether it was concrete enough.",
+});
+
+// Evals: deterministic check
+{
+  const s = content("A deterministic check", "A check that gives the same answer every time, without asking a model. If it fails, the work is not done.", "Evals");
+  const steps = [["Rule", "Say it in one sentence"], ["Check", "Code that tests the rule"], ["Result", "Pass or fail, as an exit code"], ["Gate", "Runs where the agent can't skip it"]];
+  steps.forEach((st, i) => {
+    const w = 2.75;
+    const x = M + i * (w + 0.38);
+    box(s, x, 1.95, w, 1.1, C.tint);
+    s.addText([{ text: st[0], options: { bold: true, fontSize: 17, color: C.ink, breakLine: true } }, { text: st[1], options: { fontSize: 13, color: C.ink } }], { x, y: 1.95, w, h: 1.1, fontFace: BF, valign: "middle", margin: 10 });
+    if (i < 3) arrow(s, x + w + 0.03, 2.35, 0.32, 0.3, C.green);
+  });
+  codePane(s, M, 3.3, 7.4, 3.35, "Rule: controllers never call repositories directly (ArchUnit)",
+    `@ArchTest
+static final ArchRule controllersUseServices =
+    noClasses().that().resideInAPackage("..controller..")
+        .should().dependOnClassesThat()
+        .resideInAPackage("..repository..");
+
+// mvn test  ->  exit code 0 or 1`, 13);
+  card(s, { x: M + 7.6, y: 3.3, w: CW - 7.6, h: 3.35, title: "Why it beats an instruction", body: ["An instruction asks. A check proves.", "Same input, same answer: no model judging a model.", "Cheap enough to run after every change.", "When the agent fails it, it gets an exact error to fix."], size: 14 });
+  s.addNotes("Make deterministic concrete before the scoring slide. A rule in plain words becomes code that tests it, which returns pass or fail, and then runs somewhere the agent can't skip: a hook, the build, or CI. The example is an ArchUnit rule for Spring Boot layering. The same shape applies to Gherkin acceptance tests, lint rules and complexity limits. The key contrast with an instruction file: an instruction can be ignored or forgotten after compaction; a failing check can't.");
+}
+
+// Evals: how the score works
+{
+  const s = content("How your score is computed", "The same deterministic checks you can add to your own projects, run together by one script.", "Evals");
+  codePane(s, M, 1.95, 6.6, 3.0, "hidden/archived-project.feature (example)",
+    `Feature: Archived projects
+  Scenario: An archived project accepts no new tasks
+    Given project "Apollo" is archived
+    When a user adds a task to "Apollo"
+    Then the request is rejected with status 409`, 13);
+  labelled(s, { x: M + 6.8, y: 1.95, w: CW - 6.8, h: 3.0, title: "One script, three numbers", rows: [["Correctness", "Cucumber runs the hidden .feature files against your service"], ["Quality", "Static analysis: complexity, lint, conventions"], ["Cost", "Activity Tracking Kit: tokens and money for the session"]], size: 14 });
+  placeholder(s, M, 5.15, CW, 1.5, "The real scoring command and a sample report from the exercise.");
+  s.addNotes("Show what's behind the score so it isn't a black box. Hidden acceptance criteria are written once in Gherkin, as Tom suggested, and executed by Cucumber step definitions in the Spring Boot test suite. The example uses a lecture domain, archived projects, not the exercise. Quality comes from static analysis and cost from the Activity Tracking Kit. Everything here is deterministic except cost, which depends on how the participant worked; that's the point.");
+}
+
+// Evals: break the agent's code
+{
+  const s = content("Break the agent's code", "You know the feature. Write the scenario the agent didn't think of.", "Evals");
+  numberedRows(s, [["Read", "the feature and the agent's code from your last step."], ["Write", "a test or Gherkin scenario you think it fails."], ["Run it.", "If it fails, you broke it."], ["Show", "the room: what did you find, and how?"]], { x: M, y: 2.05, step: 0.85, w: 6.3, size: 16 });
+  card(s, { x: 7.75, y: 1.95, w: CW - 7.15, h: 2.6, title: "On stage", body: ["Who broke it? What scenario?", "Did you fully understand the feature first?", "What would have stopped it: a test, a plan question, a gate?"], size: 14 });
+  darkBand(s, 7.75, 4.75, CW - 7.15, 1.9, "The agent gets most of the way. The last part is where your engineering matters.", 17);
+  s.addNotes("Gal's idea: make participants active. In a room of ten or more, someone will find a scenario that breaks the agent's code. Bring them on stage, rotate between several people, and ask what they did, whether they understood the feature fully, and what would have prevented it. Then turn their scenario into a gate for the next step.");
+}
+
+// Evals: exercise step
+exerciseStep({
+  title: "Exercise step 4 · Evaluations", lead: "Turn what broke into checks the agent must pass, then let it fix the code.", section: "Evals",
+  steps: ["Keep the scenarios that broke the agent's code.", "Add one check: a test, a hook or a build gate.", "Let the agent fix the code until the checks pass.", "Score again."],
+  measure: [["Correctness", "before and after the gates"], ["Broken scenarios", "found by you and the room"], ["Cost", "of getting to green"]],
+  ph: "The exercise part for this step, and how to add a hook in OpenCode and Copilot CLI.",
+  notes: "Testing, CI and definition of done, applied to an agent. The scenarios from 'Break the agent's code' become checks that run without the participant asking. Watch for the agent weakening a test instead of fixing the code; the 'Tests the agent can't cheat' slide covers that.",
+});
+
+// Closing: final exercise step
+exerciseStep({
+  title: "Exercise step 5 · Put it together", lead: "Do the last part with the framework you prefer, using everything from today.", section: "Closing",
+  steps: ["Choose a framework for this part.", "Brief, plan and implement.", "Keep your gates on.", "Score, and compare with your warm-up."],
+  measure: [["Correctness", "hidden tests"], ["Quality", "static analysis"], ["Cost", "vs. your warm-up"]],
+  ph: "The final exercise part.",
+  notes: "The last part pulls everything together. Participants choose a framework, apply the practices and score. Then each participant compares their own rows from the warm-up to now.",
+});
+
+// Opening: warm-up step
+exerciseStep({
+  title: "Exercise step 0 · Warm-up", lead: "Do the first part the way you usually work. No rules yet.", section: "Opening",
+  steps: ["Read the first part of the exercise.", "Work with your agent the way you normally do.", "Score the result.", "Keep the numbers: they are your baseline."],
+  measure: [["Correctness", "hidden tests"], ["Quality", "static analysis"], ["Cost", "tokens and money"]],
+  ph: "The first exercise part and the starting commands.",
+  notes: "No lecture before this and none about it afterwards. Participants work as they usually do; the score speaks for itself and becomes the baseline for every later step.",
+});
+
+// Evals: summary (merges "Three layers of enforcement" and "The checks that matter most")
+{
+  const s = content("Where checks run, and which matter most", "Checks run in three layers. Only the last one is out of the agent's reach.", "Evals");
+  table(s, ["Layer", "When", "Agent can skip it?"], [
+    ["1 · Edit", "Every tool call: hooks block paths, run format and lint", "Yes"],
+    ["2 · Done", "Before it stops or commits: tests, secret scan", "Yes, with --no-verify"],
+    ["3 · Merge", "Every PR: CI, branch protection, human review", "No"],
+  ], { x: M, y: 1.95, w: 6.7, colW: [1.25, 3.75, 1.7], size: 13, boldFirst: true, rowH: 0.75 });
+  s.addText("If you add only six things", { x: 7.65, y: 1.95, w: 5.1, h: 0.4, fontFace: BF, fontSize: 17, bold: true, color: C.ink, margin: 0 });
+  numberedRows(s, ["Name the check in the brief", "Run checks outside the model", "Tests fail first, and stay protected", "Protect the gates themselves", "Ratchet: only new problems fail", "A fresh-context reviewer"], { x: 7.65, y: 2.5, step: 0.58, w: 4.5, size: 14.5, d: 0.42 });
+  darkBand(s, M, 5.85, CW, 0.8, "Every check that really matters must also run in CI.", 17);
+  s.addNotes("Summary of the chapter. Left: the three layers. Hooks give fast feedback while the agent edits; git hooks and stop hooks run before it says done; CI and branch protection are the guarantee, because the agent can't bypass them. Right: the six habits. Name the check in the brief ('done when mvn test -Dtest=X passes'); run checks outside the model; red before green and the agent may add tests, not weaken them; put hooks, baselines and CI config behind CODEOWNERS; ratchet so only new problems fail; and use a read-only reviewer with a checklist before you judge design and naming yourself.");
+}
+
+// Evals: static analysis, simple version (replaces the PMD-excerpt slide)
+{
+  const s = content("Static analysis and code health", "Tools that read the code without running it and flag problems. Agents copy patterns fast, so catch problems early.", "Evals");
+  table(s, ["Type", "What it catches", "Java tools", "When it runs"], [
+    ["Format and style", "Messy layout, naming that breaks our rules", "Spotless, Checkstyle", "1 · Edit: after every change"],
+    ["Bugs and nulls", "Likely bugs, null pointer risks", "Error Prone + NullAway, SpotBugs", "1 · Edit: on every compile"],
+    ["Complexity and size", "Methods that are too long or too nested, classes that do everything", "PMD", "2 · Done: before the agent stops"],
+    ["Duplication", "Copy-pasted code", "PMD CPD", "2 · Done: before the agent stops"],
+    ["Architecture", "Broken layer rules, e.g. a controller calling a repository", "ArchUnit", "2 · Done: with the tests"],
+    ["Security and dependencies", "Unsafe code, vulnerable libraries", "CodeQL, SonarQube, OWASP Dependency-Check", "3 · Merge: in CI on every PR"],
+  ], { x: M, y: 1.95, w: CW, colW: [2.3, 4.0, 3.0, 2.833], size: 13, boldFirst: true });
+  card(s, { x: M, y: 5.45, w: 5.95, h: 1.2, title: "Fail only new problems", body: "In an existing codebase, record today's problems as a baseline. Only new ones fail the build.", size: 13.5 });
+  card(s, { x: M + 6.18, y: 5.45, w: CW - 6.18, h: 1.2, title: "Write errors that teach", body: "Say how to fix it in the message. The agent reads it and fixes the right thing.", size: 13.5 });
+  s.addNotes("Static analysis means checking code without running it. Walk the table top to bottom: fast, cheap checks run on every edit through a hook; heavier ones run before the agent may say done; slow or security checks run in CI, where the agent can't skip them. The layer numbers match the 'Where checks run' slide. Complexity and length limits are not on by default in most rule sets, so turn them on; Birgitta Böckeler (martinfowler.com, May 2026) calls oversized functions and deep nesting the most low-hanging fruit for catching agent output. In an existing codebase use a baseline (PMD or Checkstyle suppressions, or SonarQube's 'clean as you code' gate) so old problems pass and new ones fail, and protect the baseline and thresholds with CODEOWNERS so the agent can't raise them. OpenAI's harness engineering post (February 2026) writes custom lint messages that tell the agent how to fix the problem. Combine several metrics and still review: agents can move complexity elsewhere to satisfy one limit.");
+}
+
+// Evals: static analysis, metric cards (replaces the table version)
+{
+  const s = content("Static analysis and code health", "A few numbers a script can compute on every change. Over the limit, the work isn't done.", "Evals");
+  const metrics = [
+    ["CRAP score", "≤ 30", "Complex code with few tests: comp² × (1 − coverage)³ + comp", "A script on the JaCoCo report"],
+    ["Cyclomatic complexity", "≤ 10", "Paths through a method: every if, loop and case adds one", "PMD"],
+    ["Cognitive complexity", "≤ 15", "How hard a method is to read: nesting costs extra", "PMD, SonarQube"],
+    ["Duplication", "0 new", "Copy-pasted blocks the agent made instead of reusing code", "PMD CPD"],
+  ];
+  const w = (CW - 0.3) / 2;
+  metrics.forEach((m, i) => {
+    const x = M + (i % 2) * (w + 0.3);
+    const y = 1.95 + Math.floor(i / 2) * 1.85;
+    box(s, x, y, w, 1.65, C.tint);
+    s.addText(m[1], { x: x + 0.2, y, w: 1.9, h: 1.65, fontFace: HF, fontSize: 32, bold: true, color: C.green, valign: "middle", margin: 0 });
+    s.addText([{ text: m[0], options: { bold: true, fontSize: 18, color: C.ink, breakLine: true } }, { text: m[2], options: { fontSize: 13.5, color: C.ink, breakLine: true } }, { text: m[3], options: { fontSize: 12.5, italic: true, color: C.muted, paraSpaceBefore: 4 } }], { x: x + 2.15, y, w: w - 2.3, h: 1.65, fontFace: BF, valign: "middle", margin: 4 });
+  });
+  darkBand(s, M, 5.85, CW, 0.8, "mvn verify  →  PMD + JaCoCo  →  fail the build above the limit", 17);
+  s.addNotes("Static analysis checks code without running it; these are a few metrics a script can compute on every change. CRAP (Change Risk Anti-Patterns, Alberto Savoia and Bob Evans) combines complexity and coverage: a complex method with no tests scores high, the same method well tested scores low; 30 is the usual limit. Cyclomatic complexity counts paths through a method; around 10 is the classic limit. Cognitive complexity (SonarSource) measures how hard the code is to read; nesting costs extra; 15 is Sonar's default. Duplication: agents copy and paste happily, so fail on new duplicated blocks. The limits are common defaults, not laws; agree them as a team. Wire them into the build so the agent gets the failure as feedback, and keep the thresholds under CODEOWNERS so the agent can't raise them. In an existing codebase, fail only new violations.");
+}
+
 pres.writeFile({ fileName: OUT }).then((f) => console.log("Wrote " + f + " with " + pageNo + " slides"));
