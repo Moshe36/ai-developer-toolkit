@@ -94,8 +94,65 @@ The frameworks overlap: Agentcraft also has a `grill-me` skill, and Superpowers 
 
 ## 9. Open items
 
-1. Exercise domain and the split into parts (next step).
-2. Chapter owners.
-3. Verifying the Activity Tracking Kit for cost measurement.
-4. Timing per chapter.
-5. Content of new slides, mainly for chapter 4.
+### 1. The exercise (next step, blocks most other items)
+
+**Goal.** One existing Spring Boot service with one feature delivered in parts. Each part gives participants a place to apply the practice of the chapter just taught, and a score that shows whether the practice helped.
+
+**What the exercise must be**
+
+- **Brownfield.** Existing code with its own rules, tests and history. Strong models one-shot greenfield tasks, which teaches nothing.
+- **Not one-shottable, but fair.** A strong model given the task in one prompt should likely miss some hidden criteria. The misses must come from real engineering gaps (unclear requirements, existing conventions, interactions with existing behaviour, edge cases a good brief or plan would surface), never from tricks, puzzles or rules nobody could guess.
+- **Hidden criteria tied to the scope.** Every hidden test checks behaviour that belongs to the part's stated goal. A participant who clarifies requirements, reads the code and plans well can reach them.
+- **Readable in a workshop.** Small enough that a participant can understand the codebase in minutes and judge the agent's code. Java 21, Spring Boot 3, standard layering (controller, service, repository), no exotic libraries.
+- **Room for quality to vary.** The task should allow both clean and messy solutions, so the quality score (complexity, CRAP, duplication, conventions) moves with how the participant worked.
+- **Parts build on each other.** Each part starts from the previous part's result. Provide a reset point per part so a participant who failed can continue.
+
+**Each part should exercise its chapter**
+
+| Part | Chapter | What the part needs |
+|---|---|---|
+| 0 | Warm-up | A small, real change that back-and-forth prompting usually gets partly wrong |
+| 1 | Context | A task that continues earlier work, so a heavy session vs. a fresh session with a handoff gives different cost and results |
+| 2 | Requirements and design | Ambiguity a good brief and clarifying questions resolve; enough moving parts that a plan pays off |
+| 3 | Standards | Conventions in the codebase that an agent breaks unless told, and that an instruction or skill can capture |
+| 4 | Evaluations | Edge cases participants can find by writing scenarios, and a place to add a deterministic gate |
+| 5 | Put it together | A final part that combines the above, done with a chosen framework |
+
+**Deliverables**
+
+- The domain and the starting codebase. `workshop/task-tracker/` is a candidate base; check what it already contains before reusing it.
+- The part briefs (what participants see) and their reset points.
+- Hidden acceptance tests in Gherkin and the Cucumber step definitions that run them.
+- The scoring script: correctness (hidden tests), quality (PMD, JaCoCo with a CRAP-score script), cost (Activity Tracking Kit).
+- The provided "heavy" session for part 1 (a session to load, or a large context file).
+- A pilot: run each part with a strong model in one shot and confirm it misses some hidden criteria, then with a good process and confirm it can pass.
+
+### 2. Measurement
+
+- Verify that the Activity Tracking Kit reports tokens and cost in both OpenCode and Copilot.
+
+### 3. Deck
+
+- Fill the placeholders once the exercise exists: exercise steps, scoring command, setup, framework demos.
+- Update slides 1–2, which still describe the old "try all four workflows" plan.
+- Review the other chapters for redundancy and off-focus slides, as was done for Evals. Context and Standards are the longest.
+- Decide on the hidden backup slides at the end of the deck (old Evals versions): keep or delete.
+- Speaker notes outside Evals may still refer to the old "trials" plan.
+- Small fixes: slide-number position on a few slides; notes on the "Standards made reusable" divider.
+
+### 4. Setup
+
+- Fix `scripts/setup.ps1:32` (`$repo = $PSScriptRoot` points to `scripts/`).
+- Adapt the script to enterprise paths and skill sources.
+- Check that every framework installs and that switching between them works in both harnesses.
+
+### 5. People and logistics
+
+- Chapter owners (Danny, Tom, Assaf, Dor) and Moshe's review.
+- Timing per chapter (kept out of the deck).
+- Which theory parts to record.
+- A pilot run.
+
+### 6. Later
+
+- Port the exercise to React.
