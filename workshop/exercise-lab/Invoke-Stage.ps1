@@ -1,4 +1,4 @@
-# Stage functions of the simulated-history pipeline (S0 seed, S1 roadmap and S2 history now; S3-S4 are added as their tasks land).
+# Stage functions of the simulated-history pipeline (S0 seed, S1 roadmap, S2 history, S3 ticket and S4 checks + solution).
 #
 # Every LLM launch goes through a -Launcher scriptblock (default: Invoke-CleanRun) so the orchestration can be
 # unit-tested with a stub. Same for the Maven build (-BuildRunner).
@@ -10,6 +10,11 @@
 #   <domain>\history\                 the grown repo (S2; a clone of the seed, one commit per ticket, tag `ex-start`)
 #   <domain>\history-report.json      class/test/CPD/commit summary of the history, for the human gate
 #   <domain>\history-tickets.json     per-ticket persona, fix rounds, cost and commit
+#   <domain>\exercise\ticket.md       the exercise ticket (S3; written by an agent in the empty folder work\s3-ticket)
+#   <domain>\checks\                  HiddenChecksTest.java, package.txt, REVEAL.md (S4; the author works in a clone at work\s4-check-author)
+#   <domain>\checks-superseded-<n>\   checks replaced by a blind rerun of the check author (kept for the record)
+#   <domain>\solution\                solution.patch (git diff ex-start), solution.score.json, start-score.json, solution-report.json
+#   <domain>\work\                    clones and folders the S3/S4 agents work in; deleted when a stage succeeds
 #   exports\<domain>\<stage>\         session exports, one file per session (<domain>-<stage>-<name>.json).
 #                                     exports\ is the single budget dir of the whole spike: the $50 cap is global
 #                                     because Get-SpentCost is recursive.
@@ -23,9 +28,20 @@ $script:DefaultLabRoot = 'C:\Users\moshemoa\exercise-lab'
 $script:SeedPromptTemplate = Join-Path $PSScriptRoot 'prompts\s0-seed.md'
 $script:RoadmapPromptTemplate = Join-Path $PSScriptRoot 'prompts\s1-roadmap.md'
 $script:DeveloperPromptTemplate = Join-Path $PSScriptRoot 'prompts\s2-developer.md'
+$script:TicketPromptTemplate = Join-Path $PSScriptRoot 'prompts\s3-exercise-pm.md'
+$script:CheckAuthorPromptTemplate = Join-Path $PSScriptRoot 'prompts\s4-check-author.md'
+$script:SolutionPromptTemplate = Join-Path $PSScriptRoot 'prompts\s4-solution.md'
 $script:PersonasFile = Join-Path $PSScriptRoot 'prompts\personas.json'
 $script:SessionEstimateUsd = 1.00
 $script:RoadmapEstimateUsd = 0.50
+$script:TicketEstimateUsd = 0.50
+$script:CheckAuthorEstimateUsd = 1.50
+$script:SolutionEstimateUsd = 1.50
+$script:MinChecks = 15
+$script:MaxChecks = 25
+$script:MaxBlindReruns = 1
+$script:CheckFileName = 'HiddenChecksTest.java'
+$script:RevealFileName = 'REVEAL.md'
 $script:RoadmapTicketCount = 12
 $script:SeedTag = 'seed'
 $script:MaxCommitMessageLength = 100
@@ -647,4 +663,605 @@ function Invoke-HistoryStage {
         Write-Host "$Domain history: $($report.Commits) commits, $($report.MainClasses) main classes, $($report.Tests) tests (pass: $($report.TestsPass)), $($report.CpdBlocks) CPD blocks"
     }
     $historyDir
+}
+function Write-PromptFile {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Text)
+
+    New-Item -ItemType Directory -Path (Split-Path $Path) -Force | Out-Null
+    [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
+}
+
+function Remove-FolderQuietly {
+    param([string]$Path)
+
+    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# A fresh clone of the history at the `ex-start` tag: no remote, no other tag, no other branch.
+function New-StartClone {
+    param([Parameter(Mandatory)][string]$HistoryDir, [Parameter(Mandatory)][string]$Destination)
+
+    Assert-FolderIsFree -Path $Destination
+    $startRef = "refs/tags/$($script:StartTag)"
+    & git clone -q --no-hardlinks --no-tags -c core.autocrlf=false $HistoryDir $Destination
+    if ($LASTEXITCODE -ne 0) { throw "git clone of $HistoryDir failed" }
+    & git -C $Destination fetch -q --no-tags $HistoryDir "${startRef}:${startRef}"
+    if ($LASTEXITCODE -ne 0) { throw "Cannot fetch tag $($script:StartTag) from $HistoryDir" }
+    & git -C $Destination checkout -q -B main $startRef
+    if ($LASTEXITCODE -ne 0) { throw "git checkout $($script:StartTag) failed in $Destination" }
+    & git -C $Destination remote remove origin
+    foreach ($branch in @(& git -C $Destination branch --format='%(refname:short)' | Where-Object { $_ -ne 'main' })) {
+        & git -C $Destination branch -q -D $branch
+    }
+    New-RunTempDirectory -WorkDir $Destination | Out-Null
+}
+
+# ---- S3: the exercise ticket ----
+
+function Get-TicketPrompt {
+    param([Parameter(Mandatory)][string]$ReadmeText, [Parameter(Mandatory)][string]$ApiDocText)
+
+    [IO.File]::ReadAllText($script:TicketPromptTemplate).
+        Replace('{{README}}', $ReadmeText.TrimEnd()).
+        Replace('{{API_DOC}}', $ApiDocText.TrimEnd())
+}
+
+function Get-TicketProblem {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return 'ticket.md does not exist in the current folder' }
+    $firstLine = @([IO.File]::ReadAllText($Path) -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)[0]
+    if (-not $firstLine) { return 'ticket.md is empty' }
+    if ($firstLine -notmatch '^# \S') { return "the first line of ticket.md must be a heading of exactly the form '# Short title'" }
+}
+
+function Write-TicketFixPrompt {
+    param([string]$Path, [string]$Problem)
+
+    Write-PromptFile -Path $Path -Text "The file ticket.md is not valid: $Problem. Fix it. Its first line is the heading '# Short title', followed by the goal and the business rules. Do not ask questions; nobody will answer."
+}
+
+function Invoke-ExerciseTicketStage {
+    param(
+        [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
+        [string]$LabRoot = $script:DefaultLabRoot,
+        [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun}
+    )
+
+    $domainRoot = Join-Path $LabRoot $Domain
+    $historyDir = Join-Path $domainRoot 'history'
+    $workDir = Join-Path $domainRoot 'work\s3-ticket'
+    $ticketFile = Join-Path $domainRoot 'exercise\ticket.md'
+    $promptDir = Join-Path $domainRoot 'prompts'
+    $budgetDir = Join-Path $LabRoot 'exports'
+    $exportDir = Join-Path $budgetDir "$Domain\s3"
+    $title = Get-FreshSessionTitle -ExportDir $exportDir -BaseTitle "$Domain-s3-ticket"
+
+    if (Test-Path -LiteralPath $ticketFile) { throw "Folder is not empty: $ticketFile already exists (delete it to regenerate)" }
+    $docs = Read-TaggedDocs -Repo $historyDir -Tag $script:StartTag
+    Assert-FolderIsFree -Path $workDir
+    $promptFile = Join-Path $promptDir "$title.md"
+    Write-PromptFile -Path $promptFile -Text (Get-TicketPrompt -ReadmeText $docs.Readme -ApiDocText $docs.ApiDoc)
+
+    $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:TicketEstimateUsd `
+        -LaunchArguments @{ WorkDir = $workDir; PromptFile = $promptFile; Title = $title; ExportDir = $exportDir }
+
+    $agentTicketFile = Join-Path $workDir 'ticket.md'
+    $fixRound = 0
+    while ($problem = Get-TicketProblem -Path $agentTicketFile) {
+        if ($fixRound -ge $script:MaxFixRounds) { throw "Ticket still invalid after $($script:MaxFixRounds) correction rounds: $problem" }
+        $fixRound++
+        $fixPromptFile = Join-Path $promptDir "$title-fix-$fixRound.md"
+        Write-TicketFixPrompt -Path $fixPromptFile -Problem $problem
+        $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:TicketEstimateUsd `
+            -LaunchArguments @{ WorkDir = $workDir; PromptFile = $fixPromptFile; Title = $title; ExportDir = $exportDir; ContinueSessionId = $session.SessionId }
+    }
+
+    Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $workDir
+    New-Item -ItemType Directory -Path (Split-Path $ticketFile) -Force | Out-Null
+    Copy-Item -LiteralPath $agentTicketFile -Destination $ticketFile
+    Remove-FolderQuietly -Path $workDir
+    Write-Host "$Domain exercise ticket: $fixRound correction round(s), session cost `$$($session.Cost), $($session.Minutes) min"
+    $ticketFile
+}
+
+# ---- S4: checks and solution ----
+
+function Get-CheckAuthorPrompt {
+    param([Parameter(Mandatory)][string]$TicketText)
+
+    [IO.File]::ReadAllText($script:CheckAuthorPromptTemplate).Replace('{{TICKET}}', $TicketText.TrimEnd())
+}
+
+function Get-SolutionPrompt {
+    param([Parameter(Mandatory)][string]$TicketText)
+
+    [IO.File]::ReadAllText($script:SolutionPromptTemplate).Replace('{{TICKET}}', $TicketText.TrimEnd())
+}
+
+function Read-ExerciseTicket {
+    param([Parameter(Mandatory)][string]$DomainRoot)
+
+    $ticketFile = Join-Path $DomainRoot 'exercise\ticket.md'
+    if (-not (Test-Path -LiteralPath $ticketFile)) { throw "No exercise ticket at $ticketFile (run the ticket stage first)" }
+    [IO.File]::ReadAllText($ticketFile)
+}
+
+function Get-CheckIds {
+    param([Parameter(Mandatory)][string]$Source)
+
+    @([regex]::Matches($Source, '(?m)\bvoid[ \t]+(check_\d{2})[ \t]*\(') | ForEach-Object { $_.Groups[1].Value })
+}
+
+# check id -> the sentence in the `// Real name:` comment above the check's annotations
+function Get-CheckRealNames {
+    param([Parameter(Mandatory)][string]$Source)
+
+    $pattern = '(?m)^[ \t]*//[ \t]*Real name:[ \t]*(?<name>.+?)[ \t]*\r?$(?:\s*^[ \t]*@\w+(?:\([^\r\n]*\))?[ \t]*\r?$)*\s*^[ \t]*(?:public[ \t]+)?void[ \t]+(?<id>check_\d{2})[ \t]*\('
+    $names = @{}
+    foreach ($match in [regex]::Matches($Source, $pattern)) { $names[$match.Groups['id'].Value] = $match.Groups['name'].Value }
+    $names
+}
+
+# Index of the `}` that closes the `{` at OpenIndex, skipping strings, text blocks, char literals and comments.
+function Find-ClosingBrace {
+    param([string]$Text, [int]$OpenIndex)
+
+    $depth = 0
+    $index = $OpenIndex
+    while ($index -lt $Text.Length) {
+        $char = $Text[$index]
+        $isPair = { param($pair) $index + 1 -lt $Text.Length -and [string]::CompareOrdinal($Text, $index, $pair, 0, 2) -eq 0 }
+        if (& $isPair '//') {
+            $lineEnd = $Text.IndexOf("`n", $index)
+            if ($lineEnd -lt 0) { break }
+            $index = $lineEnd
+        }
+        elseif (& $isPair '/*') {
+            $commentEnd = $Text.IndexOf('*/', $index + 2)
+            if ($commentEnd -lt 0) { break }
+            $index = $commentEnd + 2
+        }
+        elseif ($char -ceq '"' -and [string]::CompareOrdinal($Text, $index, '"""', 0, 3) -eq 0) {
+            $blockEnd = $Text.IndexOf('"""', $index + 3)
+            while ($blockEnd -gt 0 -and $Text[$blockEnd - 1] -ceq '\') { $blockEnd = $Text.IndexOf('"""', $blockEnd + 1) }
+            if ($blockEnd -lt 0) { break }
+            $index = $blockEnd + 3
+        }
+        elseif ($char -ceq '"' -or $char -ceq "'") {
+            $scan = $index + 1
+            while ($scan -lt $Text.Length -and $Text[$scan] -cne $char) {
+                if ($Text[$scan] -ceq '\') { $scan++ }
+                $scan++
+            }
+            $index = $scan + 1
+        }
+        else {
+            if ($char -ceq '{') { $depth++ }
+            elseif ($char -ceq '}') {
+                $depth--
+                if ($depth -eq 0) { return $index }
+            }
+            $index++
+        }
+    }
+    throw "No closing brace found for the block opened at index $OpenIndex"
+}
+
+function Get-DecorationStart {
+    param([string]$Source, [int]$DeclarationIndex)
+
+    $start = $DeclarationIndex
+    while ($start -gt 0) {
+        $previousEnd = $start - 1
+        $previousStart = if ($previousEnd -eq 0) { 0 } else { $Source.LastIndexOf("`n", $previousEnd - 1) + 1 }
+        $previousLine = $Source.Substring($previousStart, $previousEnd - $previousStart).Trim()
+        if ($previousLine -notmatch '^(@|//)') { break }
+        $start = $previousStart
+    }
+    $start
+}
+
+function Remove-CheckMethods {
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string[]]$CheckIds)
+
+    foreach ($checkId in $CheckIds) {
+        $declaration = [regex]::Match($Source, '(?m)^[ \t]*(?:public[ \t]+)?void[ \t]+' + $checkId + '[ \t]*\(')
+        if (-not $declaration.Success) { throw "Check $checkId is not declared in the checks file" }
+        $start = Get-DecorationStart -Source $Source -DeclarationIndex $declaration.Index
+        $open = $Source.IndexOf('{', $declaration.Index + $declaration.Length)
+        $close = Find-ClosingBrace -Text $Source -OpenIndex $open
+        $lineEnd = $Source.IndexOf("`n", $close)
+        $end = if ($lineEnd -lt 0) { $Source.Length } else { $lineEnd + 1 }
+        $nextLineEnd = $Source.IndexOf("`n", $end)
+        if ($nextLineEnd -ge 0 -and -not $Source.Substring($end, $nextLineEnd - $end).Trim()) { $end = $nextLineEnd + 1 }
+        $Source = $Source.Remove($start, $end - $start)
+    }
+    $Source
+}
+
+function Add-DroppedMarks {
+    param([Parameter(Mandatory)][string]$RevealText, [Parameter(Mandatory)]$Dropped)
+
+    $marked = $RevealText
+    foreach ($check in @($Dropped)) {
+        $marked = [regex]::Replace($marked, '(?m)^(\|\s*)([`*]*' + $check.Id + '\b)', '${1}DROPPED ${2}')
+    }
+    $lines = foreach ($check in @($Dropped)) { "- $($check.Id): $($check.RealName) -- failed against the reference solution: $($check.Message)" }
+    "$($marked.TrimEnd())`n`n## Dropped checks`n`nThese checks were removed because the reference solution still failed them after the feedback rounds.`n`n$($lines -join "`n")`n"
+}
+
+function Find-CheckSources {
+    param([Parameter(Mandatory)][string]$CloneDir)
+
+    $testSources = Join-Path $CloneDir 'src\test\java'
+    if (-not (Test-Path -LiteralPath $testSources)) { return @() }
+    @(Get-ChildItem -LiteralPath $testSources -Recurse -Filter $script:CheckFileName -File)
+}
+
+function Test-IsCheckAuthorFile {
+    param([string]$RelativePath)
+
+    $RelativePath -ceq $script:RevealFileName -or $RelativePath -cmatch '^src/test/java/(.+/)?HiddenChecksTest\.java$'
+}
+
+function Get-UnexpectedChanges {
+    param([Parameter(Mandatory)][string]$CloneDir)
+
+    $statusLines = @(& git -C $CloneDir -c core.quotepath=off status --porcelain=v1 -uall)
+    @($statusLines | ForEach-Object { $_.Substring(3).Trim('"') } | Where-Object { -not (Test-IsCheckAuthorFile $_) })
+}
+
+function Get-CheckStructureProblem {
+    param([Parameter(Mandatory)][string]$CloneDir)
+
+    $sources = @(Find-CheckSources -CloneDir $CloneDir)
+    if ($sources.Count -eq 0) { return @("No file named $($script:CheckFileName) exists under src/test/java. Create it there, in the package of the existing tests.") }
+    if ($sources.Count -gt 1) { return @("$($script:CheckFileName) exists $($sources.Count) times under src/test/java. Keep exactly one.") }
+
+    $problems = [Collections.Generic.List[string]]::new()
+    $source = [IO.File]::ReadAllText($sources[0].FullName)
+    $package = Get-DeclaredPackage $sources[0].FullName
+    if (-not $package) {
+        $problems.Add("$($script:CheckFileName) declares no package.")
+    }
+    else {
+        $expectedDirectory = Join-Path (Join-Path $CloneDir 'src\test\java') $package.Replace('.', '\')
+        if ($sources[0].DirectoryName -ne $expectedDirectory) {
+            $problems.Add("$($script:CheckFileName) declares package $package but is in $($sources[0].DirectoryName). Put it in the folder of its package.")
+        }
+    }
+
+    $ids = @(Get-CheckIds -Source $source)
+    if ($ids.Count -lt $script:MinChecks -or $ids.Count -gt $script:MaxChecks) {
+        $problems.Add("The file declares $($ids.Count) checks; it must declare $($script:MinChecks) to $($script:MaxChecks), each a method named check_01, check_02, ...")
+    }
+    $annotatedCount = @([regex]::Matches($source, '(?m)^\s*@Test\b')).Count
+    if ($annotatedCount -ne $ids.Count) {
+        $problems.Add("$annotatedCount methods are annotated with @Test but $($ids.Count) are named check_NN. Every @Test method must be a check_NN check and every check_NN method must carry @Test.")
+    }
+    $realNames = Get-CheckRealNames -Source $source
+    $unnamed = @($ids | Where-Object { -not $realNames.ContainsKey($_) })
+    if ($unnamed.Count -gt 0) {
+        $problems.Add("These checks have no '// Real name: <sentence>' comment directly above their annotations: $($unnamed -join ', ').")
+    }
+
+    $revealFile = Join-Path $CloneDir $script:RevealFileName
+    if (-not (Test-Path -LiteralPath $revealFile)) {
+        $problems.Add("$($script:RevealFileName) does not exist in the repository root.")
+    }
+    else {
+        $reveal = [IO.File]::ReadAllText($revealFile)
+        $unlisted = @($ids | Where-Object { $reveal -cnotmatch ('(?m)^\|\s*[`*]*' + $_ + '\b') })
+        if ($unlisted.Count -gt 0) { $problems.Add("$($script:RevealFileName) has no table row (first cell = the method name) for: $($unlisted -join ', ').") }
+    }
+
+    $unexpected = @(Get-UnexpectedChanges -CloneDir $CloneDir)
+    if ($unexpected.Count -gt 0) {
+        $problems.Add("These files were changed or created but only $($script:CheckFileName) and $($script:RevealFileName) may be: $($unexpected -join ', '). Restore them to their original state.")
+    }
+    $problems.ToArray()
+}
+
+function Export-CheckFiles {
+    param([Parameter(Mandatory)][string]$CloneDir, [Parameter(Mandatory)][string]$Destination)
+
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    $source = Find-CheckSources -CloneDir $CloneDir | Select-Object -First 1
+    Copy-Item -LiteralPath $source.FullName -Destination (Join-Path $Destination $script:CheckFileName)
+    $revealFile = Join-Path $CloneDir $script:RevealFileName
+    if (Test-Path -LiteralPath $revealFile) { Copy-Item -LiteralPath $revealFile -Destination (Join-Path $Destination $script:RevealFileName) }
+    [IO.File]::WriteAllText((Join-Path $Destination 'package.txt'), (Get-DeclaredPackage $source.FullName), [Text.UTF8Encoding]::new($false))
+}
+
+# Per-check results of the checks in ChecksDir run against Repo (Maven on a scratch copy of the worktree).
+function Invoke-HiddenCheckRun {
+    param([Parameter(Mandatory)][string]$Repo, [Parameter(Mandatory)][string]$ChecksDir)
+
+    $repoPath = (Resolve-Path -LiteralPath $Repo).Path.TrimEnd('\')
+    $checks = Get-ChecksTarget (Resolve-Path -LiteralPath $ChecksDir).Path
+    Invoke-WithEnvironment (Get-MavenTrustEnvironment) { Measure-HiddenChecks $repoPath $checks }
+}
+
+function Get-CheckRunProblem {
+    param([Parameter(Mandatory)][string]$CloneDir, [Parameter(Mandatory)][scriptblock]$CheckRunner)
+
+    $staging = New-ScratchDirectory 'check-staging'
+    try {
+        Export-CheckFiles -CloneDir $CloneDir -Destination $staging
+        $run = & $CheckRunner -Repo $CloneDir -ChecksDir $staging
+    }
+    finally {
+        Remove-FolderQuietly -Path $staging
+    }
+    if (-not $run.Compiled) {
+        return @("The checks do not compile, or no check could run. Maven output (tail):`n$($run.LogTail)")
+    }
+    if ($run.Passed * 2 -ge $run.Total) {
+        return @("$($run.Passed) of $($run.Total) checks pass on the code as it is now. Fewer than half may pass: the checks must target what the ticket adds or changes, and the feature does not exist yet.")
+    }
+}
+
+function Get-CheckAuthorProblem {
+    param([Parameter(Mandatory)][string]$CloneDir, [Parameter(Mandatory)][scriptblock]$CheckRunner)
+
+    $structureProblems = @(Get-CheckStructureProblem -CloneDir $CloneDir)
+    if ($structureProblems.Count -gt 0) { return $structureProblems }
+    @(Get-CheckRunProblem -CloneDir $CloneDir -CheckRunner $CheckRunner)
+}
+
+function Write-CheckFixPrompt {
+    param([string]$Path, [string[]]$Problems)
+
+    $list = ($Problems | ForEach-Object { "- $_" }) -join "`n"
+    Write-PromptFile -Path $Path -Text "The checks need changes:`n`n$list`n`nFix this. Only $($script:CheckFileName) and $($script:RevealFileName) may change. Run mvn -q test -Dtest=HiddenChecksTest again before you finish. Do not ask questions; nobody will answer."
+}
+
+function Invoke-CheckStage {
+    param(
+        [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
+        [string]$LabRoot = $script:DefaultLabRoot,
+        [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun},
+        [scriptblock]$CheckRunner = ${function:Invoke-HiddenCheckRun}
+    )
+
+    $domainRoot = Join-Path $LabRoot $Domain
+    $historyDir = Join-Path $domainRoot 'history'
+    $cloneDir = Join-Path $domainRoot 'work\s4-check-author'
+    $checksDir = Join-Path $domainRoot 'checks'
+    $promptDir = Join-Path $domainRoot 'prompts'
+    $budgetDir = Join-Path $LabRoot 'exports'
+    $exportDir = Join-Path $budgetDir "$Domain\s4"
+    $title = Get-FreshSessionTitle -ExportDir $exportDir -BaseTitle "$Domain-s4-checks"
+
+    $ticketText = Read-ExerciseTicket -DomainRoot $domainRoot
+    Assert-FolderIsFree -Path $checksDir
+    New-StartClone -HistoryDir $historyDir -Destination $cloneDir
+    $promptFile = Join-Path $promptDir "$title.md"
+    Write-PromptFile -Path $promptFile -Text (Get-CheckAuthorPrompt -TicketText $ticketText)
+
+    $null = Invoke-WithEnvironment (Get-MavenTrustEnvironment) {
+        $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:CheckAuthorEstimateUsd `
+            -LaunchArguments @{ WorkDir = $cloneDir; PromptFile = $promptFile; Title = $title; ExportDir = $exportDir }
+
+        $fixRound = 0
+        while (($problems = @(Get-CheckAuthorProblem -CloneDir $cloneDir -CheckRunner $CheckRunner)).Count -gt 0) {
+            if ($fixRound -ge $script:MaxFixRounds) {
+                throw "Checks still invalid after $($script:MaxFixRounds) correction rounds:`n$($problems -join "`n")"
+            }
+            $fixRound++
+            $fixPromptFile = Join-Path $promptDir "$title-fix-$fixRound.md"
+            Write-CheckFixPrompt -Path $fixPromptFile -Problems $problems
+            $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:CheckAuthorEstimateUsd `
+                -LaunchArguments @{ WorkDir = $cloneDir; PromptFile = $fixPromptFile; Title = $title; ExportDir = $exportDir; ContinueSessionId = $session.SessionId }
+        }
+
+        Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $cloneDir
+        Export-CheckFiles -CloneDir $cloneDir -Destination $checksDir
+        $checkCount = @(Get-CheckIds -Source ([IO.File]::ReadAllText((Join-Path $checksDir $script:CheckFileName)))).Count
+        Write-Host "$Domain checks: $checkCount checks, $fixRound correction round(s), session cost `$$($session.Cost), $($session.Minutes) min"
+    }
+    Remove-FolderQuietly -Path $cloneDir
+    $checksDir
+}
+
+function Get-FailingChecks {
+    param([Parameter(Mandatory)]$Run, [Parameter(Mandatory)][string]$ChecksDir)
+
+    $source = [IO.File]::ReadAllText((Join-Path $ChecksDir $script:CheckFileName))
+    $realNames = Get-CheckRealNames -Source $source
+    $resultsById = @{}
+    foreach ($result in @($Run.Results)) { $resultsById[$result.Name] = $result }
+    foreach ($checkId in @(Get-CheckIds -Source $source)) {
+        $result = $resultsById[$checkId]
+        if ($result -and $result.Passed) { continue }
+        $message = if (-not $result) { 'The check did not run.' } elseif ($result.Message) { $result.Message } else { 'The check failed without a message.' }
+        [pscustomobject]@{
+            Id       = $checkId
+            RealName = $(if ($realNames.ContainsKey($checkId)) { $realNames[$checkId] } else { $checkId })
+            Message  = $message
+        }
+    }
+}
+
+# Only what each failing check verifies (its real name) and the failure it produced; never the test source.
+function Write-CheckFeedbackPrompt {
+    param([string]$Path, $Failing)
+
+    $entries = foreach ($check in @($Failing)) {
+        $indentedMessage = ($check.Message -split "`r?`n" | ForEach-Object { "    $_" }) -join "`n"
+        "- $($check.RealName)`n  Failure:`n$indentedMessage"
+    }
+    Write-PromptFile -Path $Path -Text "Some acceptance checks for this ticket fail against your implementation. Each entry says what the check verifies, followed by the failure it produced:`n`n$($entries -join "`n`n")`n`nFix the implementation so that these pass, keep the existing tests passing and run the whole test suite before you finish. Do not commit. Do not ask questions; nobody will answer."
+}
+
+function Remove-FailingChecks {
+    param([Parameter(Mandatory)][string]$ChecksDir, $Failing)
+
+    if (@($Failing).Count -eq 0) { return }
+    $sourceFile = Join-Path $ChecksDir $script:CheckFileName
+    $revealFile = Join-Path $ChecksDir $script:RevealFileName
+    $withoutFailing = Remove-CheckMethods -Source ([IO.File]::ReadAllText($sourceFile)) -CheckIds @($Failing | ForEach-Object Id)
+    [IO.File]::WriteAllText($sourceFile, $withoutFailing, [Text.UTF8Encoding]::new($false))
+    $marked = Add-DroppedMarks -RevealText ([IO.File]::ReadAllText($revealFile)) -Dropped $Failing
+    [IO.File]::WriteAllText($revealFile, $marked, [Text.UTF8Encoding]::new($false))
+}
+
+function Send-SolutionPrompt {
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)]$Session, [Parameter(Mandatory)][string]$PromptFile)
+
+    Invoke-BudgetedLaunch -Launcher $Context.Launcher -BudgetDir $Context.BudgetDir -Estimate $script:SolutionEstimateUsd -LaunchArguments @{
+        WorkDir = $Context.CloneDir; PromptFile = $PromptFile; Title = $Context.Title; ExportDir = $Context.ExportDir
+        ContinueSessionId = $Session.SessionId
+    }
+}
+
+function Get-NextPromptFile {
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Kind)
+
+    $Context.PromptCounter++
+    Join-Path $Context.PromptDir "$($Context.Title)-$Kind-$($Context.PromptCounter).md"
+}
+
+function Resolve-RedBuild {
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)]$Session)
+
+    $fixRound = 0
+    while (-not ($build = & $Context.BuildRunner -WorkDir $Context.CloneDir).Passed) {
+        if ($fixRound -ge $script:MaxFixRounds) {
+            throw "Solution build is still red after $($script:MaxFixRounds) fix rounds:`n$($build.Output)"
+        }
+        $fixRound++
+        $promptFile = Get-NextPromptFile -Context $Context -Kind 'build-fix'
+        Write-SeedFixPrompt -Path $promptFile -BuildOutput $build.Output
+        $Session = Send-SolutionPrompt -Context $Context -Session $Session -PromptFile $promptFile
+    }
+    $Session
+}
+
+# Runs the checks against the solution. While some fail, tells the same session which ones (name + failure message) for up to
+# MaxFixRounds rounds. Returns the session, the checks still failing and the rounds used.
+function Invoke-CheckFeedbackRounds {
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)]$Session, [Parameter(Mandatory)][string]$ChecksDir)
+
+    $round = 0
+    while ($true) {
+        $run = & $Context.CheckRunner -Repo $Context.CloneDir -ChecksDir $ChecksDir
+        if (-not $run.Compiled) { throw "The checks do not compile against the solution (or no check could run):`n$($run.LogTail)" }
+        $failing = @(Get-FailingChecks -Run $run -ChecksDir $ChecksDir)
+        if ($failing.Count -eq 0 -or $round -ge $script:MaxFixRounds) {
+            return [pscustomobject]@{ Session = $Session; Failing = $failing; Rounds = $round }
+        }
+        $round++
+        $promptFile = Get-NextPromptFile -Context $Context -Kind 'feedback'
+        Write-CheckFeedbackPrompt -Path $promptFile -Failing $failing
+        $Session = Send-SolutionPrompt -Context $Context -Session $Session -PromptFile $promptFile
+        $Session = Resolve-RedBuild -Context $Context -Session $Session
+    }
+}
+
+function Move-ChecksToSuperseded {
+    param([Parameter(Mandatory)][string]$DomainRoot)
+
+    $number = @(Get-ChildItem -LiteralPath $DomainRoot -Directory -Filter 'checks-superseded-*').Count + 1
+    Move-Item -LiteralPath (Join-Path $DomainRoot 'checks') -Destination (Join-Path $DomainRoot "checks-superseded-$number")
+    $number
+}
+
+function Save-SolutionPatch {
+    param([Parameter(Mandatory)][string]$CloneDir, [Parameter(Mandatory)][string]$PatchFile)
+
+    $identity = $script:GitIdentity
+    & git -C $CloneDir @identity add -A
+    & git -C $CloneDir @identity diff --cached --binary --no-color "--output=$PatchFile" $script:StartTag
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $PatchFile) -or (Get-Item -LiteralPath $PatchFile).Length -eq 0) {
+        throw "Could not save the solution as a patch against $($script:StartTag)"
+    }
+}
+
+function Invoke-SolutionStage {
+    param(
+        [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
+        [string]$LabRoot = $script:DefaultLabRoot,
+        [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun},
+        [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild},
+        [scriptblock]$CheckRunner = ${function:Invoke-HiddenCheckRun}
+    )
+
+    $domainRoot = Join-Path $LabRoot $Domain
+    $historyDir = Join-Path $domainRoot 'history'
+    $cloneDir = Join-Path $domainRoot 'work\s4-solution'
+    $baselineDir = Join-Path $domainRoot 'work\s4-start-baseline'
+    $checksDir = Join-Path $domainRoot 'checks'
+    $solutionDir = Join-Path $domainRoot 'solution'
+    $patchFile = Join-Path $solutionDir 'solution.patch'
+    $budgetDir = Join-Path $LabRoot 'exports'
+    $exportDir = Join-Path $budgetDir "$Domain\s4"
+    $title = Get-FreshSessionTitle -ExportDir $exportDir -BaseTitle "$Domain-s4-solution"
+
+    $ticketText = Read-ExerciseTicket -DomainRoot $domainRoot
+    if (-not (Test-Path -LiteralPath (Join-Path $checksDir $script:CheckFileName))) { throw "No checks at $checksDir (run the check stage first)" }
+    if (Test-Path -LiteralPath $patchFile) { throw "Folder is not empty: $patchFile already exists (delete it to regenerate)" }
+
+    New-StartClone -HistoryDir $historyDir -Destination $cloneDir
+    $context = @{
+        CloneDir = $cloneDir; PromptDir = Join-Path $domainRoot 'prompts'; BudgetDir = $budgetDir; ExportDir = $exportDir
+        Title = $title; Launcher = $LauncherScript; BuildRunner = $BuildRunner; CheckRunner = $CheckRunner; PromptCounter = 0
+    }
+    $promptFile = Join-Path $context.PromptDir "$title.md"
+    Write-PromptFile -Path $promptFile -Text (Get-SolutionPrompt -TicketText $ticketText)
+
+    $null = Invoke-WithEnvironment (Get-MavenTrustEnvironment) {
+        $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:SolutionEstimateUsd `
+            -LaunchArguments @{ WorkDir = $cloneDir; PromptFile = $promptFile; Title = $title; ExportDir = $exportDir }
+        $session = Resolve-RedBuild -Context $context -Session $session
+
+        $dropped = [Collections.Generic.List[object]]::new()
+        $feedbackRounds = 0
+        $blindReruns = 0
+        while ($true) {
+            $outcome = Invoke-CheckFeedbackRounds -Context $context -Session $session -ChecksDir $checksDir
+            $session = $outcome.Session
+            $feedbackRounds += $outcome.Rounds
+            foreach ($check in $outcome.Failing) { $dropped.Add([pscustomobject]@{ Attempt = $blindReruns; Id = $check.Id; RealName = $check.RealName; Message = $check.Message }) }
+            Remove-FailingChecks -ChecksDir $checksDir -Failing $outcome.Failing
+
+            $remaining = @(Get-CheckIds -Source ([IO.File]::ReadAllText((Join-Path $checksDir $script:CheckFileName)))).Count
+            if ($remaining -ge $script:MinChecks) { break }
+            if ($blindReruns -ge $script:MaxBlindReruns) {
+                throw "Only $remaining checks remain after the blind rerun (at least $($script:MinChecks) are needed); the checks are at $checksDir"
+            }
+            $blindReruns++
+            $supersededNumber = Move-ChecksToSuperseded -DomainRoot $domainRoot
+            Write-Host "$Domain solution: only $remaining checks remain; the check author reruns blind (old checks kept in checks-superseded-$supersededNumber)"
+            $null = Invoke-CheckStage -Domain $Domain -LabRoot $LabRoot -LauncherScript $LauncherScript -CheckRunner $CheckRunner
+        }
+
+        Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $cloneDir
+        $score = Measure-Run -Repo $cloneDir -ChecksDir $checksDir -ExportPath $session.ExportPath
+        if ($score.HiddenPassed -ne $score.HiddenTotal) { throw "Solution does not pass every remaining check ($($score.HiddenPassed)/$($score.HiddenTotal))" }
+        if ($score.ExistingTests -ne 'PASS') { throw "The solution breaks the existing tests ($($score.ExistingTests))" }
+
+        New-StartClone -HistoryDir $historyDir -Destination $baselineDir
+        $startRun = & $CheckRunner -Repo $baselineDir -ChecksDir $checksDir
+        if (-not $startRun.Compiled) { throw "The remaining checks do not compile on $($script:StartTag):`n$($startRun.LogTail)" }
+        New-Item -ItemType Directory -Path $solutionDir -Force | Out-Null
+        Save-SolutionPatch -CloneDir $cloneDir -PatchFile $patchFile
+        & git -C $baselineDir apply --check $patchFile
+        if ($LASTEXITCODE -ne 0) { throw "The solution patch does not apply to a clean $($script:StartTag) clone" }
+
+        Save-JsonFile -Path (Join-Path $solutionDir 'solution.score.json') -Value $score
+        Save-JsonFile -Path (Join-Path $solutionDir 'start-score.json') -Value ([pscustomobject]@{ Passed = $startRun.Passed; Total = $startRun.Total })
+        Save-JsonFile -Path (Join-Path $solutionDir 'solution-report.json') -Value ([pscustomobject]@{
+                SessionCost = $session.Cost; FeedbackRounds = $feedbackRounds; BlindReruns = $blindReruns; DroppedChecks = $dropped.ToArray()
+            })
+        if ($startRun.Passed * 2 -ge $startRun.Total) {
+            Write-Warning "${Domain}: $($startRun.Passed) of $($startRun.Total) checks already pass on $($script:StartTag) (expected fewer than half)"
+        }
+        Write-Host "$Domain solution: $($score.HiddenPassed)/$($score.HiddenTotal) checks, start $($startRun.Passed)/$($startRun.Total), existing tests $($score.ExistingTests), $feedbackRounds feedback round(s), $($dropped.Count) dropped, $blindReruns blind rerun(s), session cost `$$($session.Cost)"
+    }
+    Remove-FolderQuietly -Path $cloneDir
+    Remove-FolderQuietly -Path $baselineDir
+    Remove-Item -LiteralPath "$cloneDir.score.json" -Force -ErrorAction SilentlyContinue
+    $patchFile
 }

@@ -6,6 +6,7 @@ $script:ExcludedFromCopiesPattern = '^(\.tmp|target)/'
 $script:StartTag = 'ex-start'
 $script:CompilationFailurePattern = 'COMPILATION ERROR|Compilation failure'
 $script:MavenTimeoutMinutes = 15
+$script:MaxFailureMessageLength = 600
 
 function New-ScratchDirectory {
     param([string]$Prefix)
@@ -72,8 +73,8 @@ function Test-IsCopiedToScratch {
 
 function Get-WorktreeFiles {
     param([string]$Repo)
-    $tracked = Invoke-Git $Repo @('ls-files', '--cached')
-    $untracked = Invoke-Git $Repo @('ls-files', '--others', '--exclude-standard')
+    $tracked = @(Invoke-Git $Repo @('ls-files', '--cached'))
+    $untracked = @(Invoke-Git $Repo @('ls-files', '--others', '--exclude-standard'))
     @($tracked + $untracked | Sort-Object -Unique | Where-Object {
             (Test-IsCopiedToScratch $_) -and (Test-Path -LiteralPath (Join-Path $Repo $_) -PathType Leaf)
         })
@@ -130,6 +131,16 @@ function Test-CasePassed {
     -not ((Test-CaseFailed $TestCase) -or $TestCase.skipped)
 }
 
+function Get-CaseFailureMessage {
+    param($TestCase)
+    $node = if ($TestCase.failure) { $TestCase.failure } elseif ($TestCase.error) { $TestCase.error } else { return '' }
+    $message = if ($node -is [Xml.XmlElement]) {
+        if ($node.HasAttribute('message')) { $node.GetAttribute('message') } else { $node.InnerText }
+    } else { "$node" }
+    $firstLines = ($message -split "`r?`n" | Select-Object -First 5) -join "`n"
+    if ($firstLines.Length -gt $script:MaxFailureMessageLength) { $firstLines.Substring(0, $script:MaxFailureMessageLength) } else { $firstLines }
+}
+
 function Get-DeclaredPackage {
     param([string]$JavaFile)
     $line = Select-String -Path $JavaFile -Pattern '^\s*package\s+([\w.]+)\s*;' | Select-Object -First 1
@@ -168,8 +179,13 @@ function Measure-HiddenChecks {
         Assert-TestRunExecuted $maven $cases
         $hidden = @($cases | Where-Object { $_.classname -eq $Checks.ClassName -or $_.classname -like "$($Checks.ClassName)`$*" })
         [pscustomobject]@{
-            Passed = @($hidden | Where-Object { Test-CasePassed $_ }).Count
-            Total  = [Math]::Max($hidden.Count, $Checks.DeclaredCount)
+            Passed   = @($hidden | Where-Object { Test-CasePassed $_ }).Count
+            Total    = [Math]::Max($hidden.Count, $Checks.DeclaredCount)
+            Compiled = $hidden.Count -gt 0
+            Results  = @($hidden | ForEach-Object {
+                    [pscustomobject]@{ Name = ($_.name -replace '\(.*$', ''); Passed = (Test-CasePassed $_); Message = (Get-CaseFailureMessage $_) }
+                })
+            LogTail  = $maven.LogTail
         }
     } finally {
         Remove-Item $copy -Recurse -Force -ErrorAction SilentlyContinue
@@ -178,8 +194,9 @@ function Measure-HiddenChecks {
 
 function Get-ChangedMainClasses {
     param([string]$Repo)
-    $modified = Invoke-Git $Repo @('diff', '--name-only', '--no-renames', $script:StartTag, '--', 'src/main/java')
-    $added = Invoke-Git $Repo @('ls-files', '--others', '--exclude-standard', '--', 'src/main/java')
+    # @() keeps a single result an array: "a" + @("b") would concatenate strings instead of joining lists.
+    $modified = @(Invoke-Git $Repo @('diff', '--name-only', '--no-renames', $script:StartTag, '--', 'src/main/java'))
+    $added = @(Invoke-Git $Repo @('ls-files', '--others', '--exclude-standard', '--', 'src/main/java'))
     # "src/main/java/com/x/Foo.java" -> "com.x.Foo"
     @($modified + $added | Where-Object { $_ -like '*.java' } | ForEach-Object {
             ($_ -replace '^src/main/java/', '' -replace '\.java$', '').Replace('/', '.')
