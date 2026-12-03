@@ -4,6 +4,8 @@ $script:JacocoPlugin = 'org.jacoco:jacoco-maven-plugin:0.8.13'
 $script:TrustWindowsRootStore = '-Djavax.net.ssl.trustStoreType=Windows-ROOT'
 $script:ExcludedFromCopiesPattern = '^(\.tmp|target)/'
 $script:StartTag = 'ex-start'
+$script:CompilationFailurePattern = 'COMPILATION ERROR|Compilation failure'
+$script:MavenTimeoutMinutes = 15
 
 function New-ScratchDirectory {
     param([string]$Prefix)
@@ -19,15 +21,50 @@ function Invoke-Git {
     @($output | Where-Object { $_ })
 }
 
-function Invoke-Maven {
-    param([string]$WorkDir, [string[]]$Arguments, [string]$PomFile)
-    $log = Join-Path $WorkDir 'mvn.log'
-    $mavenArguments = @('-q') + $(if ($PomFile) { @('-f', $PomFile) } else { @() }) + $Arguments
-    Push-Location $WorkDir
-    try { & mvn @mavenArguments *> $log } finally { Pop-Location }
-    $LASTEXITCODE
+function Format-ProcessArgument {
+    param([string]$Argument)
+    if ($Argument -match '\s') { return '"{0}"' -f $Argument }
+    $Argument
 }
 
+function Stop-ProcessTree {
+    param([int]$ProcessId)
+    & taskkill /T /F /PID $ProcessId *> $null
+}
+
+function Read-LogTail {
+    param([string[]]$Files, [int]$Lines = 15)
+    $content = foreach ($file in $Files) { if (Test-Path $file) { Get-Content $file } }
+    (@($content) | Select-Object -Last $Lines) -join "`n"
+}
+
+function Invoke-Maven {
+    param([string]$WorkDir, [string[]]$Arguments, [string]$PomFile)
+    $stdout = Join-Path $WorkDir 'mvn.out.log'
+    $stderr = Join-Path $WorkDir 'mvn.err.log'
+    $mavenArguments = @('-q') + $(if ($PomFile) { @('-f', $PomFile) } else { @() }) + $Arguments
+    $mvn = (Get-Command mvn -CommandType Application | Select-Object -First 1).Source
+    $process = Start-Process -FilePath $mvn -ArgumentList @($mavenArguments | ForEach-Object { Format-ProcessArgument $_ }) `
+        -WorkingDirectory $WorkDir -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
+    $null = $process.Handle # keeps ExitCode readable for fast processes
+    if (-not $process.WaitForExit([int]($script:MavenTimeoutMinutes * 60000))) {
+        Stop-ProcessTree $process.Id
+        throw "could not run: Maven timed out after $($script:MavenTimeoutMinutes) minutes in $WorkDir`n$(Read-LogTail @($stdout, $stderr))"
+    }
+    $process.WaitForExit()
+    [pscustomobject]@{
+        ExitCode = $process.ExitCode
+        Log      = (@($stdout, $stderr | Where-Object { Test-Path $_ } | ForEach-Object { Get-Content $_ -Raw }) -join "`n")
+        LogTail  = Read-LogTail @($stdout, $stderr)
+    }
+}
+
+function Assert-TestRunExecuted {
+    param($MavenResult, $TestCases)
+    if ($TestCases.Count -gt 0) { return }
+    if ($MavenResult.Log -match $script:CompilationFailurePattern) { return }
+    throw "could not run: Maven produced no test reports (exit code $($MavenResult.ExitCode)):`n$($MavenResult.LogTail)"
+}
 function Test-IsCopiedToScratch {
     param([string]$RelativePath)
     $RelativePath -notmatch $script:ExcludedFromCopiesPattern
@@ -45,10 +82,15 @@ function Get-WorktreeFiles {
 function Copy-WorktreeToScratch {
     param([string]$Repo)
     $destination = New-ScratchDirectory 'measure-repo'
-    foreach ($relativePath in Get-WorktreeFiles $Repo) {
-        $target = Join-Path $destination $relativePath
-        New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $Repo $relativePath) -Destination $target
+    try {
+        foreach ($relativePath in Get-WorktreeFiles $Repo) {
+            $target = Join-Path $destination $relativePath
+            New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $Repo $relativePath) -Destination $target
+        }
+    } catch {
+        Remove-Item $destination -Recurse -Force -ErrorAction SilentlyContinue
+        throw
     }
     $destination
 }
@@ -56,11 +98,16 @@ function Copy-WorktreeToScratch {
 function Export-StartSources {
     param([string]$Repo)
     $destination = New-ScratchDirectory 'measure-start'
-    $archive = Join-Path $destination 'start.tar'
-    & git -C $Repo archive -o $archive $script:StartTag src/main/java
-    if ($LASTEXITCODE -ne 0) { throw "git archive $script:StartTag failed in $Repo" }
-    tar -xf $archive -C $destination
-    Remove-Item $archive -Force
+    try {
+        $archive = Join-Path $destination 'start.tar'
+        & git -C $Repo archive -o $archive $script:StartTag src/main/java
+        if ($LASTEXITCODE -ne 0) { throw "git archive $script:StartTag failed in $Repo" }
+        tar -xf $archive -C $destination
+        Remove-Item $archive -Force
+    } catch {
+        Remove-Item $destination -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
     $destination
 }
 
@@ -83,6 +130,12 @@ function Test-CasePassed {
     -not ((Test-CaseFailed $TestCase) -or $TestCase.skipped)
 }
 
+function Get-DeclaredPackage {
+    param([string]$JavaFile)
+    $line = Select-String -Path $JavaFile -Pattern '^\s*package\s+([\w.]+)\s*;' | Select-Object -First 1
+    if ($line) { $line.Matches[0].Groups[1].Value } else { '' }
+}
+
 function Get-ChecksTarget {
     param([string]$ChecksDir)
     $hiddenSource = Join-Path $ChecksDir 'HiddenChecksTest.java'
@@ -90,6 +143,10 @@ function Get-ChecksTarget {
     if (-not (Test-Path $hiddenSource)) { throw "ChecksDir $ChecksDir has no HiddenChecksTest.java" }
     if (-not (Test-Path $packageFile)) { throw "ChecksDir $ChecksDir has no package.txt naming the target test package" }
     $package = (Get-Content $packageFile -Raw).Trim()
+    $declaredPackage = Get-DeclaredPackage $hiddenSource
+    if ($declaredPackage -ne $package) {
+        throw "ChecksDir ${ChecksDir}: package.txt says '$package' but HiddenChecksTest.java declares '$declaredPackage'"
+    }
     [pscustomobject]@{
         Source        = $hiddenSource
         Package       = $package
@@ -106,8 +163,10 @@ function Measure-HiddenChecks {
         $testDirectory = Join-Path $copy "src\test\java\$($Checks.Directory)"
         New-Item -ItemType Directory -Force -Path $testDirectory | Out-Null
         Copy-Item $Checks.Source $testDirectory
-        $null = Invoke-Maven $copy @('test')
-        $hidden = @(Get-TestCases $copy | Where-Object { $_.classname -eq $Checks.ClassName -or $_.classname -like "$($Checks.ClassName)`$*" })
+        $maven = Invoke-Maven $copy @('test')
+        $cases = Get-TestCases $copy
+        Assert-TestRunExecuted $maven $cases
+        $hidden = @($cases | Where-Object { $_.classname -eq $Checks.ClassName -or $_.classname -like "$($Checks.ClassName)`$*" })
         [pscustomobject]@{
             Passed = @($hidden | Where-Object { Test-CasePassed $_ }).Count
             Total  = [Math]::Max($hidden.Count, $Checks.DeclaredCount)
@@ -127,10 +186,17 @@ function Get-ChangedMainClasses {
         } | Sort-Object -Unique)
 }
 
+function Get-OuterClassName {
+    param([string]$CsvClassName)
+    # JaCoCo 0.8.13 writes nested and anonymous classes as Outer.Inner / Outer.1; older ones used Outer$Inner.
+    # Both count towards the top-level class.
+    ($CsvClassName -split '[.$]')[0]
+}
+
 function Get-CoveragePercent {
     param([string]$CsvPath, [string[]]$Classes)
-    # Nested classes (Outer.Inner) count towards their top-level class.
-    $rows = @(Import-Csv $CsvPath | Where-Object { $Classes -contains "$($_.PACKAGE).$(($_.CLASS -split '\.')[0])" })
+    $rows = @(Import-Csv $CsvPath | Where-Object { $Classes -contains "$($_.PACKAGE).$(Get-OuterClassName $_.CLASS)" })
+    if ($rows.Count -eq 0) { return $null }
     $missed = ($rows | Measure-Object { [int]$_.LINE_MISSED } -Sum).Sum
     $covered = ($rows | Measure-Object { [int]$_.LINE_COVERED } -Sum).Sum
     if (($missed + $covered) -eq 0) { return $null }
@@ -141,8 +207,9 @@ function Measure-ExistingTestsAndCoverage {
     param([string]$Repo)
     $copy = Copy-WorktreeToScratch $Repo
     try {
-        $null = Invoke-Maven $copy @("$script:JacocoPlugin`:prepare-agent", 'test', "$script:JacocoPlugin`:report", '-Dmaven.test.failure.ignore=true')
+        $maven = Invoke-Maven $copy @("$script:JacocoPlugin`:prepare-agent", 'test', "$script:JacocoPlugin`:report", '-Dmaven.test.failure.ignore=true')
         $cases = Get-TestCases $copy
+        Assert-TestRunExecuted $maven $cases
         $allPassed = $cases.Count -gt 0 -and @($cases | Where-Object { Test-CaseFailed $_ }).Count -eq 0
         $csv = Join-Path $copy 'target\site\jacoco\jacoco.csv'
         $coverage = $null
@@ -166,11 +233,11 @@ function Measure-StaticQuality {
         $pom = Join-Path $work 'pom.xml'
         (Get-Content $script:QualityPomTemplate -Raw).Replace('{{SOURCE_DIR}}', $SourceDirectory).Replace('{{RULESET}}', $script:PmdQuickstartRuleset) |
             Set-Content $pom -Encoding UTF8
-        $exitCode = Invoke-Maven $work @('org.apache.maven.plugins:maven-pmd-plugin:3.28.0:pmd', 'org.apache.maven.plugins:maven-pmd-plugin:3.28.0:cpd') $pom
+        $maven = Invoke-Maven $work @('org.apache.maven.plugins:maven-pmd-plugin:3.28.0:pmd', 'org.apache.maven.plugins:maven-pmd-plugin:3.28.0:cpd') $pom
         $pmdReport = Join-Path $work 'target\pmd.xml'
         $cpdReport = Join-Path $work 'target\cpd.xml'
-        if ($exitCode -ne 0 -or -not (Test-Path $pmdReport) -or -not (Test-Path $cpdReport)) {
-            throw "PMD/CPD run failed for ${SourceDirectory}:`n$((Get-Content (Join-Path $work 'mvn.log') -Tail 15) -join "`n")"
+        if ($maven.ExitCode -ne 0 -or -not (Test-Path $pmdReport) -or -not (Test-Path $cpdReport)) {
+            throw "could not run: PMD/CPD failed for ${SourceDirectory}:`n$($maven.LogTail)"
         }
         [pscustomobject]@{
             PmdViolations = @(([xml](Get-Content $pmdReport -Raw)).SelectNodes('//*[local-name()="violation"]')).Count
@@ -225,14 +292,17 @@ function Measure-Run {
     param(
         [Parameter(Mandatory)][string]$Repo,
         [Parameter(Mandatory)][string]$ChecksDir,
-        [Parameter(Mandatory)][string]$ExportPath
+        [Parameter(Mandatory)][string]$ExportPath,
+        [double]$MavenTimeoutMinutes = 15
     )
 
     $repoPath = (Resolve-Path $Repo).Path.TrimEnd('\')
     $checks = Get-ChecksTarget (Resolve-Path $ChecksDir).Path
     $scratch = @()
     $previousMavenOpts = $env:MAVEN_OPTS
-    $env:MAVEN_OPTS = $script:TrustWindowsRootStore
+    $previousTimeout = $script:MavenTimeoutMinutes
+    $env:MAVEN_OPTS = (@($previousMavenOpts, $script:TrustWindowsRootStore) | Where-Object { $_ }) -join ' '
+    $script:MavenTimeoutMinutes = $MavenTimeoutMinutes
     try {
         $hidden = Measure-HiddenChecks $repoPath $checks
         $existing = Measure-ExistingTestsAndCoverage $repoPath
@@ -244,6 +314,7 @@ function Measure-Run {
         $export = Get-ExportCostAndMinutes $ExportPath
     } finally {
         $env:MAVEN_OPTS = $previousMavenOpts
+        $script:MavenTimeoutMinutes = $previousTimeout
         $scratch | ForEach-Object { Remove-Item $_ -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
