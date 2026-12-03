@@ -40,9 +40,14 @@ BeforeAll {
     }
 
     function Invoke-ToolAudit {
-        param([string]$Tool, [hashtable]$ToolInput)
-        $export = @{ info = @{ id = 'ses_inline' }; messages = @(@{ type = 'assistant'; content = @(@{
-                        type = 'tool'; name = $Tool; state = @{ status = 'completed'; input = $ToolInput } }) }) }
+        param([string]$Tool, [hashtable]$ToolInput, [switch]$Errored)
+        $toolPart = @{ type = 'tool'; name = $Tool; state = @{ status = 'completed'; input = $ToolInput } }
+        if ($Errored) {
+            $toolPart.executed = $false
+            $toolPart.state.status = 'error'
+            $toolPart.state.error = @{ type = 'tool.execution'; message = 'File not found' }
+        }
+        $export = @{ info = @{ id = 'ses_inline' }; messages = @(@{ type = 'assistant'; content = @($toolPart) }) }
         $file = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).json"
         $export | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file -Encoding utf8
         Invoke-AuditOfFile $file
@@ -265,4 +270,67 @@ Describe 'Test-RunIsolation' {
             (Invoke-AuditOfFile $file).Passed | Should -BeFalse
         }
     }
-}
+
+    Context 'tool calls that did not execute' {
+        It 'does not flag an errored read outside the run folder' {
+            (Invoke-ToolAudit 'read' @{ path = 'C:\exercise-lab\README.md' } -Errored).Passed | Should -BeTrue
+        }
+
+        It 'does not flag an errored edit with an outside path (real export shape)' {
+            (Invoke-ToolAudit 'edit' @{ path = 'C:\exercise-lab\README.md'; oldString = 'a'; newString = 'b' } -Errored).Passed | Should -BeTrue
+        }
+
+        It 'does not flag an errored shell command that names an outside path' {
+            (Invoke-ToolAudit 'shell' @{ command = 'cat C:\exercise-lab\x.txt'; workdir = 'C:\exercise-lab' } -Errored).Passed | Should -BeTrue
+        }
+
+        It 'still flags an errored skill call' {
+            $result = Invoke-ToolAudit 'skill' @{ name = 'brainstorming' } -Errored
+            $result.Passed | Should -BeFalse
+            ($result.Violations -join "`n") | Should -Match 'skill'
+        }
+
+        It 'still flags an errored webfetch call' {
+            (Invoke-ToolAudit 'webfetch' @{ url = 'https://example.com' } -Errored).Passed | Should -BeFalse
+        }
+
+        It 'still flags a completed read outside the run folder' {
+            (Invoke-ToolAudit 'read' @{ path = 'C:\exercise-lab\README.md' }).Passed | Should -BeFalse
+        }
+
+        It 'still flags a call marked error that did execute' {
+            $export = @{ messages = @(@{ type = 'assistant'; content = @(@{
+                            type = 'tool'; name = 'read'; executed = $true; state = @{ status = 'error'; input = @{ path = 'C:\exercise-lab\x.txt' } } }) }) }
+            $file = Join-Path $TestDrive 'executed-error.json'
+            $export | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file -Encoding utf8
+            (Invoke-AuditOfFile $file).Passed | Should -BeFalse
+        }
+    }
+
+    Context 'lone slashes in command text' {
+        It 'does not treat a spaced forward slash in markdown inside a shell heredoc as a path' {
+            $command = "@'`n| GET / | lists all |`n/ -`nPOST /copies/{id}/return /`n'@ | Set-Content docs\api.md"
+            (Invoke-ShellAudit $command).Passed | Should -BeTrue
+        }
+
+        It 'does not treat a lone forward slash argument as a path' {
+            (Invoke-ShellAudit 'echo a / b').Passed | Should -BeTrue
+        }
+
+        It 'still flags a lone backslash listing' {
+            (Invoke-ShellAudit 'Get-ChildItem \').Passed | Should -BeFalse
+        }
+
+        It 'does not treat a regex-escaped pipe in a markdown edit as a drive root' {
+            $command = '(Get-Content docs/api.md -Raw) -replace "(\| 409 \| COPY_RETIRED[^\n]*\n)", "$1| 409 | LIMIT |`n" | Set-Content docs/api.md'
+            (Invoke-ShellAudit $command).Passed | Should -BeTrue
+        }
+
+        It 'still flags a lone backslash that is piped on' {
+            (Invoke-ShellAudit 'Get-ChildItem \ | Sort-Object').Passed | Should -BeFalse
+        }
+
+        It 'still flags a bare drive-root argument' {
+            (Invoke-ShellAudit 'Get-ChildItem C: -Recurse').Passed | Should -BeFalse
+        }
+    }}

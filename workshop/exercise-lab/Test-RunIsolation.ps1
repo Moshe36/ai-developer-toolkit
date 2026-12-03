@@ -9,7 +9,8 @@
 #                                     opencode's own truncated-output spill files. Only the `read` tool may
 #                                     open one file in these dirs (directly, or in one per-project subfolder);
 #                                     no listing, grep, glob or shell.
-# Forbidden tools: skill, subagent, task, webfetch, websearch.
+# Forbidden tools: skill, subagent, task, webfetch, websearch (flagged even when the call errored).
+# Tool calls that did not execute (`executed: false`, status `error`) are otherwise ignored.
 #
 # A path is judged by where it resolves, regardless of the operation: a recursive listing, grep or glob whose
 # base is an ancestor of the run folder (or anywhere outside it) is outside the allowed roots and is flagged.
@@ -21,6 +22,8 @@
 # auditor's real TEMP, although inside the run it points at <run folder>\.tmp). Known limits: paths assembled
 # at runtime (string concatenation, variables other than the expanded ones), and drive-less rooted paths
 # with a single unknown segment (`/foo`), which cannot be told apart from command switches.
+# A lone `/` in command text is not a path (markdown, division, here-string content); a lone `\` still is,
+# except a regex-escaped pipe (`\|`, no space between the backslash and the pipe).
 
 $script:ForbiddenToolNames = @('skill', 'subagent', 'task', 'webfetch', 'websearch')
 $script:PathInputKeys = @('path', 'filePath', 'file_path', 'workdir', 'cwd', 'directory', 'dir', 'file')
@@ -117,7 +120,7 @@ function Get-PathsFromText {
         "(?<abs>(?<![\w/\\.])[A-Za-z]:[\\/]$stop*)"
         "(?<rooted>(?<![\w./\\)>$])(?:/(?:(?:$($script:KnownRootedNames))(?![\w.-])|[A-Za-z](?=/))|\\(?:$($script:KnownRootedNames)|[\w.$~-]{2,}\\[\w.$~-]{2,})(?![\w.-]))$stop*)"
         "(?<driveBare>(?<=[\s`"'])[A-Za-z]:(?=[\s`"']|$))"
-        "(?<lone>(?<=(?:\s|^)[`"']?)[\\/](?=[`"']?(?:$|[;|)]|\s+-)))"
+        "(?<lone>(?<=(?:\s|^)[`"']?)\\(?=[`"']?(?:$|[;)]|\s+[|-])))"
         "(?<rel>(?<![\w.])\.\.(?:[\\/]$stop*)?(?![\w.]))"
     ) -join '|'
 
@@ -202,6 +205,13 @@ function Get-InputEntries {
     foreach ($property in $Node.PSObject.Properties) { Get-InputEntries $property.Value $property.Name }
 }
 
+# An errored tool part is `executed: false` with `state.status: error` (e.g. an edit on a file that does not exist):
+# the tool never ran, so no content reached the agent and nothing outside the run folder was touched.
+function Test-ToolDidNotExecute {
+    param($ToolPart)
+    $ToolPart.executed -eq $false -and $ToolPart.state.status -eq 'error'
+}
+
 function Test-RunIsolation {
     [CmdletBinding()]
     param(
@@ -256,7 +266,7 @@ function Test-RunIsolation {
         if ($script:ForbiddenToolNames -contains $tool.ToLowerInvariant()) {
             & $addViolation "forbidden tool call: $tool"
         }
-        if (-not $toolInput) { continue }
+        if (-not $toolInput -or (Test-ToolDidNotExecute $part)) { continue }
 
         $entries = @(Get-InputEntries $toolInput '')
         $workdirEntry = $entries | Where-Object { $_.Key -eq 'workdir' } | Select-Object -First 1
