@@ -212,13 +212,46 @@ function Invoke-SeedStage {
 }
 
 function Get-RoadmapPrompt {
+    param(
+        [Parameter(Mandatory)][string]$ReadmeText,
+        [Parameter(Mandatory)][string]$ApiDocText,
+        [int]$FirstNumber = 1,
+        [int]$TicketCount = $script:RoadmapTicketCount
+    )
+
+    [IO.File]::ReadAllText($script:RoadmapPromptTemplate).
+        Replace('{{README}}', $ReadmeText.TrimEnd()).
+        Replace('{{API_DOC}}', $ApiDocText.TrimEnd()).
+        Replace('{{TICKET_COUNT}}', "$TicketCount").
+        Replace('{{FIRST_NUMBER}}', ('{0:D2}' -f $FirstNumber)).
+        Replace('{{LAST_NUMBER}}', ('{0:D2}' -f ($FirstNumber + $TicketCount - 1)))
+}
+
+function Read-SeedDocs {
     param([Parameter(Mandatory)][string]$SeedDir)
 
-    $readme = [IO.File]::ReadAllText((Join-Path $SeedDir 'README.md')).TrimEnd()
-    $apiDoc = [IO.File]::ReadAllText((Join-Path $SeedDir 'docs\api.md')).TrimEnd()
-    [IO.File]::ReadAllText($script:RoadmapPromptTemplate).
-        Replace('{{README}}', $readme).
-        Replace('{{API_DOC}}', $apiDoc)
+    [pscustomobject]@{
+        Readme = [IO.File]::ReadAllText((Join-Path $SeedDir 'README.md'))
+        ApiDoc = [IO.File]::ReadAllText((Join-Path $SeedDir 'docs\api.md'))
+    }
+}
+
+# README.md and docs/api.md exactly as committed at a tag (extracted as files so the text stays UTF-8).
+function Read-TaggedDocs {
+    param([Parameter(Mandatory)][string]$Repo, [Parameter(Mandatory)][string]$Tag)
+
+    $scratch = Join-Path ([IO.Path]::GetTempPath()) "tagged-docs-$([guid]::NewGuid().ToString('N'))"
+    New-Item -ItemType Directory -Path $scratch | Out-Null
+    try {
+        $archive = Join-Path $scratch 'docs.tar'
+        & git -C $Repo archive -o $archive $Tag README.md docs/api.md
+        if ($LASTEXITCODE -ne 0) { throw "git archive of $Tag failed in $Repo" }
+        & tar -xf $archive -C $scratch
+        Read-SeedDocs -SeedDir $scratch
+    }
+    finally {
+        Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Get-RoadmapTickets {
@@ -240,14 +273,14 @@ function Get-RoadmapTickets {
 }
 
 function Get-RoadmapProblem {
-    param($Tickets, [int]$ExpectedCount)
+    param($Tickets, [int]$ExpectedCount, [int]$FirstNumber = 1)
 
     $tickets = @($Tickets)
     if ($tickets.Count -ne $ExpectedCount) {
-        return "expected $ExpectedCount sections headed '## T01' to '## T$('{0:D2}' -f $ExpectedCount)' but found $($tickets.Count)"
+        return "expected $ExpectedCount sections headed '## T$('{0:D2}' -f $FirstNumber)' to '## T$('{0:D2}' -f ($FirstNumber + $ExpectedCount - 1))' but found $($tickets.Count)"
     }
     for ($index = 0; $index -lt $tickets.Count; $index++) {
-        $expectedNumber = $index + 1
+        $expectedNumber = $FirstNumber + $index
         if ($tickets[$index].Number -ne $expectedNumber) {
             return "section $expectedNumber must be headed '## T$('{0:D2}' -f $expectedNumber)' but is headed '## T$('{0:D2}' -f $tickets[$index].Number)'"
         }
@@ -256,9 +289,9 @@ function Get-RoadmapProblem {
 }
 
 function Write-RoadmapFixPrompt {
-    param([string]$Path, [string]$Problem, [int]$ExpectedCount)
+    param([string]$Path, [string]$Problem, [int]$ExpectedCount, [int]$FirstNumber = 1)
 
-    $text = "The file tickets.md is not valid: $Problem. Fix it so that it holds exactly $ExpectedCount tickets, each one a section whose heading has the form ``## T01 Short title`` (two-digit numbers in order, no other ``##`` headings). Keep the content of the tickets. Do not ask questions; nobody will answer."
+    $text = "The file tickets.md is not valid: $Problem. Fix it so that it holds exactly $ExpectedCount tickets, each one a section whose heading has the form ``## T$('{0:D2}' -f $FirstNumber) Short title`` (two-digit numbers in order, starting at T$('{0:D2}' -f $FirstNumber), no other ``##`` headings). Keep the content of the tickets. Do not ask questions; nobody will answer."
     [IO.File]::WriteAllText($Path, $text, [Text.UTF8Encoding]::new($false))
 }
 
@@ -266,43 +299,69 @@ function Invoke-RoadmapStage {
     param(
         [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
         [string]$LabRoot = $script:DefaultLabRoot,
-        [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun}
+        [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun},
+        [int]$Part = 1,
+        [string]$SourceTag
     )
 
     $domainRoot = Join-Path $LabRoot $Domain
     $seedDir = Join-Path $domainRoot 'seed'
+    $historyDir = Join-Path $domainRoot 'history'
     $roadmapDir = Join-Path $domainRoot 'roadmap'
     $promptDir = Join-Path $domainRoot 'prompts'
     $budgetDir = Join-Path $LabRoot 'exports'
     $exportDir = Join-Path $budgetDir "$Domain\s1"
-    $title = "$Domain-s1-roadmap"
-    $ticketsFile = Join-Path $roadmapDir 'tickets.md'
 
-    Assert-FolderIsFree -Path $roadmapDir
+    # Part 1 is written from the seed docs into roadmap\tickets.md. A later part is written from the history docs at
+    # -SourceTag by a fresh session in its own empty folder (roadmap-<n>\) and stored as roadmap\tickets-<n>.md.
+    $isContinuation = $Part -gt 1
+    if ($isContinuation -and -not $SourceTag) { throw "-SourceTag is required for -Part $Part (the history tag whose README and API doc the roadmap is written from)" }
+    $suffix = if ($isContinuation) { "-$Part" } else { '' }
+    $workDir = if ($isContinuation) { Join-Path $domainRoot "roadmap$suffix" } else { $roadmapDir }
+    $ticketsFile = Join-Path $roadmapDir $(if ($isContinuation) { "tickets$suffix.md" } else { 'tickets.md' })
+    $agentTicketsFile = Join-Path $workDir 'tickets.md'
+    $title = "$Domain-s1-roadmap$suffix"
+
+    if ($isContinuation) {
+        if (Test-Path -LiteralPath $ticketsFile) { throw "Folder is not empty: $ticketsFile already exists (delete it to regenerate)" }
+        $docs = Read-TaggedDocs -Repo $historyDir -Tag $SourceTag
+        $firstNumber = (Get-CommitCountSinceSeed -Repo $historyDir -Revision $SourceTag) + 1
+    }
+    else {
+        $docs = Read-SeedDocs -SeedDir $seedDir
+        $firstNumber = 1
+    }
+
+    Assert-FolderIsFree -Path $workDir
     New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
-    $roadmapPromptFile = Join-Path $promptDir 's1-roadmap.md'
-    [IO.File]::WriteAllText($roadmapPromptFile, (Get-RoadmapPrompt -SeedDir $seedDir), [Text.UTF8Encoding]::new($false))
+    $roadmapPromptFile = Join-Path $promptDir "s1-roadmap$suffix.md"
+    $roadmapPrompt = Get-RoadmapPrompt -ReadmeText $docs.Readme -ApiDocText $docs.ApiDoc -FirstNumber $firstNumber
+    [IO.File]::WriteAllText($roadmapPromptFile, $roadmapPrompt, [Text.UTF8Encoding]::new($false))
 
-    $launchArguments = @{ WorkDir = $roadmapDir; PromptFile = $roadmapPromptFile; Title = $title; ExportDir = $exportDir }
+    $launchArguments = @{ WorkDir = $workDir; PromptFile = $roadmapPromptFile; Title = $title; ExportDir = $exportDir }
     $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -LaunchArguments $launchArguments -BudgetDir $budgetDir -Estimate $script:RoadmapEstimateUsd
 
     $fixRound = 0
-    while ($problem = Get-RoadmapProblem -Tickets @(Get-RoadmapTickets -Path $ticketsFile) -ExpectedCount $script:RoadmapTicketCount) {
+    while ($problem = Get-RoadmapProblem -Tickets @(Get-RoadmapTickets -Path $agentTicketsFile) -ExpectedCount $script:RoadmapTicketCount -FirstNumber $firstNumber) {
         if ($fixRound -ge $script:MaxFixRounds) {
             throw "Roadmap still invalid after $($script:MaxFixRounds) correction rounds: $problem"
         }
         $fixRound++
-        $fixPromptFile = Join-Path $promptDir "s1-fix-$fixRound.md"
-        Write-RoadmapFixPrompt -Path $fixPromptFile -Problem $problem -ExpectedCount $script:RoadmapTicketCount
+        $fixPromptFile = Join-Path $promptDir "s1$suffix-fix-$fixRound.md"
+        Write-RoadmapFixPrompt -Path $fixPromptFile -Problem $problem -ExpectedCount $script:RoadmapTicketCount -FirstNumber $firstNumber
         $fixArguments = @{
-            WorkDir = $roadmapDir; PromptFile = $fixPromptFile; Title = $title; ExportDir = $exportDir
+            WorkDir = $workDir; PromptFile = $fixPromptFile; Title = $title; ExportDir = $exportDir
             ContinueSessionId = $session.SessionId
         }
         $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -LaunchArguments $fixArguments -BudgetDir $budgetDir -Estimate $script:RoadmapEstimateUsd
     }
 
-    Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $roadmapDir
-    Write-Host "$Domain roadmap: $($script:RoadmapTicketCount) tickets, $fixRound correction round(s), session cost `$$($session.Cost), $($session.Minutes) min"
+    Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $workDir
+    if ($isContinuation) {
+        New-Item -ItemType Directory -Path $roadmapDir -Force | Out-Null
+        Copy-Item -LiteralPath $agentTicketsFile -Destination $ticketsFile
+    }
+    Write-Host "$Domain roadmap part ${Part}: $($script:RoadmapTicketCount) tickets from T$('{0:D2}' -f $firstNumber), $fixRound correction round(s), session cost `$$($session.Cost), $($session.Minutes) min"
     $ticketsFile
 }
 
@@ -426,10 +485,10 @@ function Get-TestMethodCount {
 }
 
 function Get-CommitCountSinceSeed {
-    param([Parameter(Mandatory)][string]$Repo)
+    param([Parameter(Mandatory)][string]$Repo, [string]$Revision = 'HEAD')
 
     & git -C $Repo rev-parse --verify -q "refs/tags/$($script:SeedTag)" *> $null
-    $range = if ($LASTEXITCODE -eq 0) { "$($script:SeedTag)..HEAD" } else { 'HEAD' }
+    $range = if ($LASTEXITCODE -eq 0) { "$($script:SeedTag)..$Revision" } else { $Revision }
     [int](& git -C $Repo rev-list --count $range)
 }
 
@@ -497,6 +556,21 @@ function Read-CommittedTicketLog {
     @(Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json | Where-Object { [int]($_.Ticket -replace '\D') -le $CommittedCount })
 }
 
+# When a finished history is extended, the old end state keeps a name of its own (history-12) and `ex-start`
+# is free to mark the new end.
+function Rename-StartTagToHistoryTag {
+    param([Parameter(Mandatory)][string]$Repo, [Parameter(Mandatory)][int]$CommittedCount)
+
+    $startCommit = (& git -C $Repo rev-parse -q --verify "refs/tags/$($script:StartTag)^{commit}" 2>$null) -join ''
+    if (-not $startCommit) { return }
+    $historyTag = "history-$CommittedCount"
+    & git -C $Repo rev-parse --verify -q "refs/tags/$historyTag" *> $null
+    if ($LASTEXITCODE -eq 0) { throw "Cannot rename $($script:StartTag): tag $historyTag already exists in $Repo" }
+    & git -C $Repo tag $historyTag $startCommit
+    if ($LASTEXITCODE -ne 0) { throw "git tag $historyTag failed in $Repo" }
+    & git -C $Repo tag -d $script:StartTag | Out-Null
+}
+
 function Invoke-HistoryStage {
     param(
         [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
@@ -504,7 +578,8 @@ function Invoke-HistoryStage {
         [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun},
         [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild},
         [scriptblock]$CpdCounter = ${function:Get-CpdBlockCount},
-        [switch]$Resume
+        [switch]$Resume,
+        [string[]]$RoadmapFiles = @('tickets.md')
     )
 
     $domainRoot = Join-Path $LabRoot $Domain
@@ -512,10 +587,13 @@ function Invoke-HistoryStage {
     $historyDir = Join-Path $domainRoot 'history'
     $promptDir = Join-Path $domainRoot 'prompts'
     $budgetDir = Join-Path $LabRoot 'exports'
-    $ticketsFile = Join-Path $domainRoot 'roadmap\tickets.md'
 
-    $tickets = @(Get-RoadmapTickets -Path $ticketsFile)
-    if ($tickets.Count -eq 0) { throw "No tickets found in $ticketsFile (run the roadmap stage first)" }
+    # Roadmap files are read in order and must number the tickets T01, T02, ... without gaps, so a continuation
+    # roadmap (tickets-2.md, T13..T24) simply extends the list and the persona keeps going by ticket index.
+    $tickets = @($RoadmapFiles | ForEach-Object { Get-RoadmapTickets -Path (Join-Path $domainRoot "roadmap\$_") })
+    if ($tickets.Count -eq 0) { throw "No tickets found in $($RoadmapFiles -join ', ') (run the roadmap stage first)" }
+    $numberingProblem = Get-RoadmapProblem -Tickets $tickets -ExpectedCount $tickets.Count
+    if ($numberingProblem) { throw "Roadmap numbering problem: $numberingProblem" }
     $personas = Get-Personas
 
     $ticketLogFile = Join-Path $domainRoot 'history-tickets.json'
@@ -526,6 +604,7 @@ function Invoke-HistoryStage {
         $committedCount = Get-CommittedTicketCount -Repo $historyDir
         if ($committedCount -gt $tickets.Count) { throw "History has $committedCount commits but the roadmap has only $($tickets.Count) tickets" }
         Reset-HistoryToLastCommit -Repo $historyDir
+        if ($committedCount -lt $tickets.Count) { Rename-StartTagToHistoryTag -Repo $historyDir -CommittedCount $committedCount }
         $ticketLog.AddRange([object[]]@(Read-CommittedTicketLog -Path $ticketLogFile -CommittedCount $committedCount))
         New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
         Write-Host "$Domain history: resuming after $committedCount committed ticket(s)"

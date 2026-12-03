@@ -29,10 +29,11 @@ BeforeAll {
     }
 
     function New-TicketsFile {
-        param([string]$LabRoot, [string]$Domain = 'tasks', [int]$Count = 3)
-        $names = 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE'
-        $sections = 1..$Count | ForEach-Object { "## T{0:D2} Feature {1}`n`nGoal: UNIQUE-{1} goal.`n`n- Rule UNIQUE-{1}" -f $_, $names[$_ - 1] }
-        $path = Join-Path $LabRoot "$Domain\roadmap\tickets.md"
+        param([string]$LabRoot, [string]$Domain = 'tasks', [int]$Count = 3, [int]$FirstNumber = 1, [string]$FileName = 'tickets.md')
+        $names = 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX'
+        $numbers = $FirstNumber..($FirstNumber + $Count - 1)
+        $sections = $numbers | ForEach-Object { "## T{0:D2} Feature {1}`n`nGoal: UNIQUE-{1} goal.`n`n- Rule UNIQUE-{1}" -f $_, $names[$_ - 1] }
+        $path = Join-Path $LabRoot "$Domain\roadmap\$FileName"
         New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
         Set-Content $path ($sections -join "`n`n")
         $path
@@ -88,8 +89,25 @@ BeforeAll {
     $script:StubCpdCounter = { param($SourceDirectory) 7 }
 
     function Invoke-StubHistory {
-        param([scriptblock]$Developer = (New-StubDeveloper), [bool[]]$Builds = @($true), [string]$Domain = 'tasks', [switch]$Resume)
-        Invoke-HistoryStage -Domain $Domain -LabRoot $script:Lab -LauncherScript $Developer -BuildRunner (New-StubBuildRunner $Builds) -CpdCounter $script:StubCpdCounter -Resume:$Resume
+        param([scriptblock]$Developer = (New-StubDeveloper), [bool[]]$Builds = @($true), [string]$Domain = 'tasks', [switch]$Resume, [string[]]$RoadmapFiles = @('tickets.md'))
+        Invoke-HistoryStage -Domain $Domain -LabRoot $script:Lab -LauncherScript $Developer -BuildRunner (New-StubBuildRunner $Builds) -CpdCounter $script:StubCpdCounter -Resume:$Resume -RoadmapFiles $RoadmapFiles
+    }
+
+    # A history of 12 committed tickets with its docs at tag history-12 (the state a continuation roadmap is written from).
+    function New-TwelveTicketHistory {
+        param([string]$LabRoot, [string]$Domain = 'tasks')
+        $history = Join-Path $LabRoot "$Domain\history"
+        $null = & git clone -q (Join-Path $LabRoot "$Domain\seed") $history
+        foreach ($number in 1..12) {
+            Set-Content (Join-Path $history 'README.md') "HISTORY README TEXT after $number"
+            Set-Content (Join-Path $history 'docs\api.md') "HISTORY API TEXT after $number"
+            Set-Content (Join-Path $history "src\main\java\F$number.java") "class F$number {}"
+            & git -C $history @script:GitIdentity add -A
+            & git -C $history @script:GitIdentity commit -q -m "Feature $number" -m ('Ticket: T{0:D2}' -f $number)
+        }
+        & git -C $history tag history-12
+        & git -C $history tag ex-start
+        $history
     }
     function Stop-HistoryAtTicketTwo {
         $script:FailAuditOnCall = 2
@@ -441,6 +459,156 @@ Describe 'Invoke-HistoryStage -Resume' {
         { Invoke-StubHistory } | Should -Throw '*not empty*'
     }
 }
+Describe 'Invoke-RoadmapStage -Part 2 (continuation)' {
+    BeforeEach {
+        $script:Lab = New-LabRoot
+        $script:Launches = [Collections.Generic.List[object]]::new()
+        $null = New-SeedRepo -LabRoot $script:Lab
+        $script:History = New-TwelveTicketHistory -LabRoot $script:Lab
+        # The working tree moves on after the tag; the PM must still see the tagged docs.
+        Set-Content (Join-Path $script:History 'README.md') 'LATER README TEXT'
+        $script:TicketCounts = @(12)
+        $script:RoadmapFirstNumber = 13
+        $script:RoadmapStub = {
+            param($WorkDir, $PromptFile, $Title, $ExportDir, $ContinueSessionId)
+            $script:Launches.Add([pscustomobject]@{
+                    WorkDir = $WorkDir; PromptFile = $PromptFile; Title = $Title; ExportDir = $ExportDir
+                    ContinueSessionId = $ContinueSessionId; Prompt = [IO.File]::ReadAllText($PromptFile)
+                    FolderContentsAtLaunch = @(Get-ChildItem $WorkDir -Force | ForEach-Object Name)
+                })
+            $count = $script:TicketCounts[[math]::Min($script:Launches.Count, $script:TicketCounts.Count) - 1]
+            $first = $script:RoadmapFirstNumber
+            $sections = $first..($first + $count - 1) | ForEach-Object { "## T{0:D2} Continued {0}`n`nGoal text." -f $_ }
+            Set-Content (Join-Path $WorkDir 'tickets.md') ($sections -join "`n`n")
+            $exportPath = Join-Path $ExportDir "$Title.json"
+            Write-StubExport -Path $exportPath -Cost 0.2 -AssistantText 'done'
+            [pscustomobject]@{ SessionId = 'ses_road2'; Cost = 0.2; Minutes = 1; ExportPath = $exportPath }
+        }
+        Mock Test-RunIsolation { [pscustomobject]@{ Passed = $true; Violations = @() } }
+    }
+    AfterEach { Remove-Item $script:Lab -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'pastes the history docs at the tag, runs in an empty folder and stores tickets-2.md numbered from T13' {
+        $null = New-TicketsFile -LabRoot $script:Lab -Count 3
+
+        $path = Invoke-RoadmapStage -Domain tasks -LabRoot $script:Lab -Part 2 -SourceTag history-12 -LauncherScript $script:RoadmapStub
+
+        $path | Should -Be (Join-Path $script:Lab 'tasks\roadmap\tickets-2.md')
+        $tickets = @(Get-RoadmapTickets -Path $path)
+        $tickets.Count | Should -Be 12
+        $tickets[0].Number | Should -Be 13
+        $tickets[11].Number | Should -Be 24
+        Test-Path (Join-Path $script:Lab 'tasks\roadmap\tickets.md') | Should -BeTrue
+        $launch = $script:Launches[0]
+        $launch.FolderContentsAtLaunch | Should -BeNullOrEmpty
+        $launch.WorkDir | Should -Be (Join-Path $script:Lab 'tasks\roadmap-2')
+        $launch.Title | Should -Be 'tasks-s1-roadmap-2'
+        $launch.PromptFile | Should -Not -BeLike (Join-Path $script:Lab 'tasks\roadmap*')
+        $launch.Prompt | Should -Match 'HISTORY README TEXT after 12'
+        $launch.Prompt | Should -Match 'HISTORY API TEXT after 12'
+        $launch.Prompt | Should -Not -Match 'LATER README TEXT|SEED README TEXT|SEED API TEXT'
+        $launch.Prompt | Should -Match '## T13 Short title'
+        $launch.Prompt | Should -Match '13 to 24'
+        $launch.Prompt | Should -Not -Match '\{\{'
+        $launch.Prompt | Should -Not -Match 'workshop|exercise|hidden|legacy|duplicat|hint|T01'
+    }
+
+    It 'audits the continuation session against its own folder' {
+        $null = Invoke-RoadmapStage -Domain tasks -LabRoot $script:Lab -Part 2 -SourceTag history-12 -LauncherScript $script:RoadmapStub
+
+        Should -Invoke Test-RunIsolation -Times 1 -Exactly -ParameterFilter {
+            $AllowedRoot -eq (Join-Path $script:Lab 'tasks\roadmap-2') -and $ExportPath -eq (Join-Path $script:Lab 'exports\tasks\s1\tasks-s1-roadmap-2.json')
+        }
+    }
+
+    It 'sends a roadmap that restarts at T01 back to the same session, naming T13' {
+        $script:RoadmapFirstNumber = 1
+
+        { Invoke-RoadmapStage -Domain tasks -LabRoot $script:Lab -Part 2 -SourceTag history-12 -LauncherScript $script:RoadmapStub } |
+            Should -Throw '*Roadmap still invalid*T13*'
+
+        $script:Launches.Count | Should -Be 3
+        $script:Launches[1].ContinueSessionId | Should -Be 'ses_road2'
+        $script:Launches[1].Prompt | Should -Match 'T13'
+    }
+
+    It 'requires a source tag for a continuation' {
+        { Invoke-RoadmapStage -Domain tasks -LabRoot $script:Lab -Part 2 -LauncherScript $script:RoadmapStub } | Should -Throw '*SourceTag*'
+        $script:Launches.Count | Should -Be 0
+    }
+}
+
+Describe 'Invoke-HistoryStage -RoadmapFiles (continuation)' {
+    BeforeEach {
+        $script:Lab = New-LabRoot
+        $script:Launches = [Collections.Generic.List[object]]::new()
+        $script:BuildRuns = 0
+        $null = New-SeedRepo -LabRoot $script:Lab
+        $null = New-TicketsFile -LabRoot $script:Lab -Count 3
+        $null = New-TicketsFile -LabRoot $script:Lab -Count 3 -FirstNumber 4 -FileName 'tickets-2.md'
+        Mock Test-RunIsolation { [pscustomobject]@{ Passed = $true; Violations = @() } }
+        $script:HistoryDir = Join-Path $script:Lab 'tasks\history'
+        $null = Invoke-StubHistory
+        $script:FirstPhaseHead = Get-GitOutput $script:HistoryDir @('rev-parse', 'HEAD')
+        $script:Launches.Clear()
+    }
+    AfterEach { Remove-Item $script:Lab -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'continues the numbering, keeps the personas going by index and never re-runs earlier tickets' {
+        $null = Invoke-StubHistory -Resume -RoadmapFiles @('tickets.md', 'tickets-2.md')
+
+        (Get-GitOutput $script:HistoryDir @('rev-list', '--count', 'seed..HEAD')) | Should -Be '6'
+        $ticketLaunches = @($script:Launches | Where-Object { -not $_.ContinueSessionId })
+        $ticketLaunches.Count | Should -Be 3
+        ($ticketLaunches.Title -join ',') | Should -Be 'tasks-s2-T04,tasks-s2-T05,tasks-s2-T06'
+        $ticketLaunches[0].Prompt | Should -Match 'Refactorer'
+        $ticketLaunches[1].Prompt | Should -Match 'Careful'
+        $ticketLaunches[2].Prompt | Should -Match 'Rushed'
+        $ticketLaunches[0].Prompt | Should -Match 'UNIQUE-FOUR'
+        $ticketLaunches[0].Prompt | Should -Not -Match 'UNIQUE-ONE|UNIQUE-THREE|UNIQUE-FIVE'
+        (Get-GitOutput $script:HistoryDir @('log', '-1', '--format=%(trailers:key=Ticket,valueonly)')).Trim() | Should -Be 'T06'
+        $log = @(Get-Content (Join-Path $script:Lab 'tasks\history-tickets.json') -Raw | ConvertFrom-Json)
+        ($log.Ticket -join ',') | Should -Be 'T01,T02,T03,T04,T05,T06'
+    }
+
+    It 'renames ex-start to history-<n> before continuing and tags ex-start again after the last ticket' {
+        $null = Invoke-StubHistory -Resume -RoadmapFiles @('tickets.md', 'tickets-2.md')
+
+        (Get-GitOutput $script:HistoryDir @('rev-parse', 'history-3^{commit}')) | Should -Be $script:FirstPhaseHead
+        (Get-GitOutput $script:HistoryDir @('rev-parse', 'ex-start^{commit}')) | Should -Be (Get-GitOutput $script:HistoryDir @('rev-parse', 'HEAD'))
+        (Get-GitOutput $script:HistoryDir @('rev-list', '--count', 'history-3..ex-start')) | Should -Be '3'
+    }
+
+    It 'regenerates the history report after the last ticket' {
+        $null = Invoke-StubHistory -Resume -RoadmapFiles @('tickets.md', 'tickets-2.md')
+
+        $report = Get-Content (Join-Path $script:Lab 'tasks\history-report.json') -Raw | ConvertFrom-Json
+        $report.Commits | Should -Be 6
+        $report.MainClasses | Should -Be 7
+    }
+
+    It 'has already moved ex-start to history-<n> when the continuation stops, so the finished part stays marked' {
+        $script:AuditCalls = 0
+        Mock Test-RunIsolation {
+            $script:AuditCalls++
+            $failing = $script:AuditCalls -eq 2
+            [pscustomobject]@{ Passed = -not $failing; Violations = $(if ($failing) { @('read outside run folder: C:\secret') } else { @() }) }
+        }
+
+        { Invoke-StubHistory -Resume -RoadmapFiles @('tickets.md', 'tickets-2.md') } | Should -Throw 'history stopped at T05*'
+
+        (Get-GitOutput $script:HistoryDir @('tag', '--list', 'ex-start')) | Should -BeNullOrEmpty
+        (Get-GitOutput $script:HistoryDir @('rev-list', '--count', 'history-3..HEAD')) | Should -Be '1'
+    }
+
+    It 'refuses a continuation roadmap that does not continue the numbering' {
+        $null = New-TicketsFile -LabRoot $script:Lab -Count 3 -FirstNumber 5 -FileName 'tickets-2.md'
+
+        { Invoke-StubHistory -Resume -RoadmapFiles @('tickets.md', 'tickets-2.md') } | Should -Throw '*T04*'
+
+        $script:Launches.Count | Should -Be 0
+    }
+}
 Describe 'Get-HistoryReport' {
     BeforeEach { $script:Lab = New-LabRoot; $script:BuildRuns = 0 }
     AfterEach { Remove-Item $script:Lab -Recurse -Force -ErrorAction SilentlyContinue }
@@ -502,6 +670,7 @@ Describe 'Invoke-RoadmapStage' {
 
         # Writes tickets.md with the next entry of $script:TicketCounts (the last one repeats).
         $script:TicketCounts = @(12)
+        $script:RoadmapFirstNumber = 1
         $script:RoadmapStub = {
             param($WorkDir, $PromptFile, $Title, $ExportDir, $ContinueSessionId)
             $script:Launches.Add([pscustomobject]@{
@@ -510,7 +679,8 @@ Describe 'Invoke-RoadmapStage' {
                     FolderContentsAtLaunch = @(Get-ChildItem $WorkDir -Force | ForEach-Object Name)
                 })
             $count = $script:TicketCounts[[math]::Min($script:Launches.Count, $script:TicketCounts.Count) - 1]
-            $sections = 1..$count | ForEach-Object { "## T{0:D2} Ticket number {0}`n`nGoal text." -f $_ }
+            $first = $script:RoadmapFirstNumber
+            $sections = $first..($first + $count - 1) | ForEach-Object { "## T{0:D2} Ticket number {0}`n`nGoal text." -f $_ }
             Set-Content (Join-Path $WorkDir 'tickets.md') ($sections -join "`n`n")
             $exportPath = Join-Path $ExportDir "$Title.json"
             Write-StubExport -Path $exportPath -Cost 0.2 -AssistantText 'done'
