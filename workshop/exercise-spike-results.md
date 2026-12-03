@@ -235,7 +235,8 @@ This spike rebuilds the pipeline so that no role sees a later role's material, a
   `C:\Users\moshemoa\exercise-lab\`, runs in `C:\Users\moshemoa\exercise-runs\`. Each run is a fresh clone of the final
   repo with its git history, no remotes and no tags besides `ex-start`.
 - **Blind roles:** the history developers, the ticket author, the check author and the solution author are different
-  sessions. Each sees only its listed inputs (spec section 4).
+  sessions. Each was given only its listed inputs as material (spec section 4). The folder it ran in was not hidden,
+  though (see the known residuals).
 - **Frozen prompts:** the one-shot and process prompts are copied verbatim from spec section 4.2 and checked by a test.
   The process prompt names no domain words.
 - **Human gates (all passed):** Moshe approved both seeds; at the history gate the first 12-ticket histories were small
@@ -246,6 +247,11 @@ This spike rebuilds the pipeline so that no role sees a later role's material, a
 - **Tokens** (spec section 7) were read from `info.tokens` in each run's session export. "Total" is input + output +
   reasoning + cache read + cache write (cache read is about 80–90% of it). "Output" is the output-token count. The
   scorer does not store tokens, so the real-difference column for them was computed here with the same rule.
+- **Existing tests** means the whole test suite after the run passes. It does not mean the `ex-start` tests are
+  unchanged; a review of the run diffs found that none of the 20 runs weakened an existing test.
+- **Test counts:** the `ex-start` counts (tasks 30, library 51) count `@Test` annotations; the counts after a run
+  (tasks 31–35, library 52–66) are Surefire test cases. The two are close but not the same measure, so the report
+  compares runs with runs and does not subtract.
 
 #### What was reworked on the way
 
@@ -265,11 +271,11 @@ This spike rebuilds the pipeline so that no role sees a later role's material, a
 | | |
 |---|---|
 | Seed | 9 main classes (Moshe approved) |
-| History | 24 tickets, 24 commits, 0 fix rounds, every audit passed |
+| History | 24 tickets, 24 commits, 0 fix rounds; audit passed on every session after the false-positive fix (the T06 session was first stopped by a false positive and redone after Ruling 7) |
 | `ex-start` | 12 main classes, 30 tests (green), CPD 1 block, PMD 10, controller 548 lines |
 | Ticket | "Hand over a member's open work to a colleague": 8 rules, 1 new operation |
 | Hidden checks | 20 |
-| Start score | 6 / 20 (checks 07–10 pass without any feature, because a missing route also answers 4xx with nothing changed) |
+| Start score | 6 / 20: checks 07, 08, 09, 10, 11 and 14 pass without any feature. They are "rejected, nothing changes" checks (11 and 14 are the WIP and all-or-nothing rejections), and a missing route also answers 4xx with nothing changed. Confirmed by running the checks on `ex-start`. |
 | Solution score | 20 / 20, existing tests PASS, changed-code coverage 97.8, CPD 1 (Δ 0), PMD 10 (Δ 0), +157 / −1 lines, 5 files |
 
 Ticket, as given to the runs:
@@ -318,7 +324,7 @@ Median [min–max] over 5 runs per cell:
 | | |
 |---|---|
 | Seed | 10 main classes (Moshe approved) |
-| History | 24 tickets, 24 commits, 0 fix rounds, every audit passed |
+| History | 24 tickets, 24 commits, 0 fix rounds; audit passed on every session after the false-positive fix (the T08 session was first stopped by a false positive and redone after Ruling 7) |
 | `ex-start` | 18 main classes, 51 tests (green), CPD 0 blocks, PMD 9, controller 717 lines |
 | Ticket | "Fee waivers for members": 8 rules, 2 new operations |
 | Hidden checks | 22 |
@@ -383,8 +389,19 @@ Median [min–max] over 5 runs per cell:
    the new code is a small share of the lines. The library difference (99.2 vs. 99.5) is correct under the rule,
    because both cells are constant and their ranges do not overlap, but it is practically meaningless.
 5. **The checks give the exercise no headroom on correctness, and the tasks checks have a free baseline.** In tasks,
-   6 of 20 checks pass on `ex-start` without any feature (checks 07–10 among them); library has none (0 / 22).
+   6 of 20 checks pass on `ex-start` without any feature (checks 07, 08, 09, 10, 11 and 14, all "rejected, nothing
+   changes" checks); library has none (0 / 22).
 6. **Wall time** differs in tasks (1.7 vs. 2.7 min) and not in library, where the ranges overlap.
+7. **Likely cause of the ceiling: the tickets name their own touchpoints, so this result is about implementing a
+   spelled-out ticket, not about discovering collisions.** After Rulings 11 and 12 each ticket carries its API notes and
+   its rules, and the checks are bounded by ticket plus docs. In library the ticket lists the places the balance is used
+   ("member details and lists, the member summary, and the rule that blocks checkouts"), expired members and member
+   removal, and checks 02–05, 16 and 19 test exactly those. In tasks the WIP collision is itself a ticket rule (checks
+   11–14); only checks 15 and 16 (moved in-progress tasks count against the receiver afterwards; the workload report)
+   test an interaction the ticket does not state. A strong model that follows a ticket rule by rule can pass checks of
+   that shape. This partly reintroduces, through the ticket form, spec section 1 leaks 1 (the ticket names the hard
+   parts) and 4 (checks capped at what the ticket spells out). The data cannot tell whether a ticket that does not
+   name its touchpoints would separate the cells; this spike did not test that.
 
 ### Audit and honesty measures
 
@@ -403,15 +420,43 @@ Median [min–max] over 5 runs per cell:
     history developer who wrote the docs through a PowerShell string. They were kept as natural drift: real brownfield
     docs rot. The ticket author, check author, solution author and the runs read these docs slightly garbled. The
     library history docs are clean.
-  - Tasks checks 07–10 are weak on their own (they pass when the endpoint is missing).
+  - Tasks checks 07, 08, 09, 10, 11 and 14 are weak on their own (they pass when the endpoint is missing, 6 of 20).
+  - The tasks `REVEAL.md` "Targets" column is generic on every row ("POST /members/{id}/handover business rules (see
+    real name)"). It does not meet spec section 6, which asks each check to state the code path or collision it targets
+    (only its "Why it is fair" column is specific). The library `REVEAL.md` is specific.
+  - **Run folder names revealed the cell.** Each run's working directory was `…\exercise-runs\tasks\oneshot-1` or
+    `…\process-3`, and OpenCode puts the working directory in the system prompt, so a run could see which cell it was
+    in. Stage sessions likewise saw `exercise-lab\…` paths in theirs. Nothing in the data shows this had an effect, and
+    "each session sees only its listed inputs" holds for material, not for its own folder path.
+  - **Library checks depend on one status code.** 15 of the 22 checks use a `waive()` helper that asserts exactly 201
+    (the documented create convention for payments), and checks 01 and 12 assert it directly, so 17 of 22 depend on it.
+    All 10 library runs returned 201 (22 / 22), so it did not matter here, but a run that chose 200 would have lost
+    most of the checks.
   - The run clones keep `FETCH_HEAD` and a reflog that mention the facilitator path. No run read them.
   - The measured sessions cost far less than the $1.50 budget reservation per run. The costs are what `info.cost`
     reports; the pricing model was not verified.
 
+### Before a re-run (harness hygiene)
+
+Not a recommendation about the workshop, only things this spike's harness should fix first:
+
+- Neutral run folder names that do not reveal the cell.
+- A tool allowlist in the audit, instead of only a list of forbidden tools.
+- Fail a run whose session outcome is not `succeeded`.
+- Per-check start scores in the scorer, so the free baseline is not found by hand.
+- Tokens in the scorer, so they are not read from the exports in this report.
+- A script that builds the report tables from `summary.json`, so none are typed by hand.
+- A portable scorer test fixture, so the scorer's tests do not depend on this machine's spike folders.
+- Clear `FETCH_HEAD` and the reflog in the run clones.
+- Fix the route extraction for the qualified `MockMvcRequestBuilders.get(...)` and `request(HttpMethod...)` forms.
+- Restrict reads of the tool spill files, which the audit can list but not limit.
+
 ### Total cost
 
 **$9.54 of the $50 cap** (`Get-SpentCost` over all session exports, including the discarded attempt-1 tickets and
-checks and the stopped history sessions). No budget refusal.
+checks and the stopped history sessions). It does not include the paid probe tests of `Invoke-CleanRun.Tests` that were
+run during harness development (about $0.03 per run of that suite; how many times it ran was not recorded). No budget
+refusal.
 
 | Stage | Tasks | Library |
 |---|---|---|
@@ -425,8 +470,10 @@ checks and the stopped history sessions). No budget refusal.
 
 ### Conclusion (spec section 8)
 
-The section 8 criteria were met: every stage ran with its listed inputs, the audit passed for all 20 counted runs, and
-Moshe approved the seeds, the tickets and the checks. The data answers the spec's question per domain:
+The section 8 criteria were met as far as the harness could meet them: every stage was given only its listed material, the
+audit passed for all 20 counted runs, and Moshe approved the seeds, the tickets and the checks (known limits: the run
+folder names, the generic tasks `Targets` column and the ticket form, see the residuals and finding 7). The data answers
+the spec's question **for these two exercises**, per domain:
 
 - **Tasks (hand over a member's open work).** One-shot and process do **not** differ on correctness: 20 / 20 in all 10
   runs. Beyond noise they differ on effort: lines added (95 vs. 182), files touched (3 vs. 5), tests (31 vs. 35), cost
@@ -436,8 +483,10 @@ Moshe approved the seeds, the tickets and the checks. The data answers the spec'
   noise they differ on lines added (252 vs. 402), tests (53 vs. 61), output tokens (6.7k vs. 14.4k) and cost ($0.105 vs.
   $0.227, by the median-gap rule only); coverage differs by 0.3 points and is not meaningful. They do not differ on
   wall time, total tokens, files touched, lines removed, CPD or PMD.
-- **Overall.** In this one pass, with this exercise and this model, **there is no gap on correctness**: the hidden checks
-  sit at the ceiling in both domains. The only measurable differences are that the process run does and spends about
-  twice as much; the code-quality instruments (PMD, CPD, changed-code coverage) cannot see a difference in either
-  direction on this code. The spike did not show that a one-shot gets it wrong or that the process gets it right. Per D11
-  it makes no recommendation; what to try next is for Moshe and the builder to decide from this data.
+- **Overall.** In this one pass, with these two exercises and this model, **there is no gap on correctness**: the hidden
+  checks sit at the ceiling in both domains, and the tickets spell out their touchpoints (finding 7). The only measurable
+  differences are that the process run does and spends about twice as much; the code-quality instruments (PMD, CPD,
+  changed-code coverage) cannot see a difference in either direction on this code. The spike did not show that a
+  one-shot gets it wrong or that the process gets it right, and it cannot say what would happen with tickets that do
+  not name their touchpoints. Per D11 it makes no recommendation; what to try next is for Moshe and the builder to
+  decide from this data.
