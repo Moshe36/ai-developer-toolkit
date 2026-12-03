@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "github-copilot/claude-sonnet-5.5",
+  "instructions": [],
+  "plugin": [],
+  "mcp": {},
+  "skills": [],
+  "permission": {
+    "skill": "deny"
+  }
+}
