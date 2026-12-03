@@ -172,6 +172,42 @@ Automatic metrics barely see them.
 The exercise and its scoring therefore need a decision on what the workshop sets out to prove. Correctness alone will
 not show a gap.
 
+## Spike 5: spike 4 codebases with the curated hints removed, Sonnet 5.5 (medium) (2026-12-03)
+
+The following were removed:
+
+- the README "Things to know" sections;
+- cross-references in `api.md` ("also runs via the nightly job", "cache must be evicted");
+- Javadoc that points to twin implementations or warns about caching.
+
+The code, tests, endpoint contracts, tickets and checks are unchanged. The git history is fresh, so it doesn't reveal
+the removed hints. The start scores match spike 4.
+
+| Domain | Run | Hidden checks | Coverage of changed code | PMD | CPD blocks | Cost | Time |
+|---|---|---|---|---|---|---|---|
+| Task tracker | one-shot | **25 / 25** | 92.9% | 18 | 0 | $0.20 | 2.2 min |
+| Task tracker | process | **25 / 25** | 95.0% | 17 | 0 | $0.43 | 5.1 min |
+| Library | one-shot | **26 / 26** | 95.9% | 17 | 4 | $0.48 | 4.5 min |
+| Library | process | **26 / 26** | 96.5% | 17 | 3 | $0.96 | 11.3 min |
+
+### Findings
+
+1. **Removing the hints changed nothing.** The one-shot still found every legacy path by reading the code: CSV
+   import, the recurring job, auto-assignment, the kiosk balance, the stocktake import and both shelf expiries.
+2. **The process run consolidates; the one-shot patches.** In the library, the process run merged the two
+   copy-status writers into one, merged the two shelf expiries into one, and merged three fines checks into one. The
+   one-shot patched each path in place: 4 vs. 3 CPD blocks. In the task tracker, the process run routed the legacy
+   limit logic through `WorkloadPolicy`, which lowered PMD from 18 to 17.
+3. **The process run costs about 2× as much and takes 2.3–2.5× as long.**
+
+### Updated conclusion
+
+Five spikes changed the domain, the ticket size, the codebase size and legacy texture, and the hints. None of them made
+Sonnet medium fail a one-shot on fair correctness checks. The consistent, real difference is **design quality of the
+change**: the process run reduces duplication and consolidates parallel paths, while the one-shot adds a fix to every
+path. Today's metrics show this only weakly (one CPD block, one PMD violation). It would compound over later parts
+that extend the same code.
+
 ## Fairness notes from the builders
 
 - **Library spike 2:** 6 / 20 checks pass on the start app (regression guards). Check 11 (refusing `AVAILABLE` on a
