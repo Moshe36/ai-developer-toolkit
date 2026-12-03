@@ -1,4 +1,4 @@
-# Stage functions of the simulated-history pipeline (S0 seed now; S1-S4 are added as their tasks land).
+# Stage functions of the simulated-history pipeline (S0 seed, S1 roadmap and S2 history now; S3-S4 are added as their tasks land).
 #
 # Every LLM launch goes through a -Launcher scriptblock (default: Invoke-CleanRun) so the orchestration can be
 # unit-tested with a stub. Same for the Maven build (-BuildRunner).
@@ -6,6 +6,10 @@
 # Layout under -LabRoot (default C:\Users\moshemoa\exercise-lab):
 #   <domain>\seed\                    the seed repo (git, one commit "Initial seed", tag `seed`)
 #   <domain>\prompts\                 rendered prompts; kept outside the seed so the agent never sees them
+#   <domain>\roadmap\tickets.md       the 12-ticket roadmap (S1; the roadmap agent runs in this otherwise empty folder)
+#   <domain>\history\                 the grown repo (S2; a clone of the seed, one commit per ticket, tag `ex-start`)
+#   <domain>\history-report.json      class/test/CPD/commit summary of the history, for the human gate
+#   <domain>\history-tickets.json     per-ticket persona, fix rounds, cost and commit
 #   exports\<domain>\<stage>\         session exports, one file per session (<domain>-<stage>-<name>.json).
 #                                     exports\ is the single budget dir of the whole spike: the $50 cap is global
 #                                     because Get-SpentCost is recursive.
@@ -13,10 +17,20 @@
 . (Join-Path $PSScriptRoot 'Invoke-CleanRun.ps1')
 . (Join-Path $PSScriptRoot 'Budget.ps1')
 . (Join-Path $PSScriptRoot 'Test-RunIsolation.ps1')
+. (Join-Path $PSScriptRoot 'Measure-Run.ps1')
 
 $script:DefaultLabRoot = 'C:\Users\moshemoa\exercise-lab'
 $script:SeedPromptTemplate = Join-Path $PSScriptRoot 'prompts\s0-seed.md'
+$script:RoadmapPromptTemplate = Join-Path $PSScriptRoot 'prompts\s1-roadmap.md'
+$script:DeveloperPromptTemplate = Join-Path $PSScriptRoot 'prompts\s2-developer.md'
+$script:PersonasFile = Join-Path $PSScriptRoot 'prompts\personas.json'
 $script:SessionEstimateUsd = 1.00
+$script:RoadmapEstimateUsd = 0.50
+$script:RoadmapTicketCount = 12
+$script:SeedTag = 'seed'
+$script:MaxCommitMessageLength = 100
+$script:GitIdentity = @('-c', 'user.name=exercise-lab', '-c', 'user.email=exercise-lab@localhost', '-c', 'core.autocrlf=false')
+$script:CommitMessageRequest = 'Reply with a one-line commit message for the change you just made, in the imperative mood, at most 72 characters. Reply with only that line. Do not change any files and do not run any commands.'
 $script:BudgetCapUsd = 50
 $script:MaxFixRounds = 2
 $script:MinMainClasses = 8
@@ -69,12 +83,13 @@ function Invoke-BudgetedLaunch {
     param(
         [Parameter(Mandatory)][scriptblock]$Launcher,
         [Parameter(Mandatory)][hashtable]$LaunchArguments,
-        [Parameter(Mandatory)][string]$BudgetDir
+        [Parameter(Mandatory)][string]$BudgetDir,
+        [double]$Estimate = $script:SessionEstimateUsd
     )
 
-    $reservationId = Request-Budget -ExportDir $BudgetDir -Estimate $script:SessionEstimateUsd -Cap $script:BudgetCapUsd
+    $reservationId = Request-Budget -ExportDir $BudgetDir -Estimate $Estimate -Cap $script:BudgetCapUsd
     if (-not $reservationId) {
-        throw "Cost budget refused: another `$$($script:SessionEstimateUsd) session would cross the `$$($script:BudgetCapUsd) cap (spent so far: `$$(Get-SpentCost -ExportDir $BudgetDir))"
+        throw "Cost budget refused: another `$$Estimate session would cross the `$$($script:BudgetCapUsd) cap (spent so far: `$$(Get-SpentCost -ExportDir $BudgetDir))"
     }
     try {
         & $Launcher @LaunchArguments
@@ -114,21 +129,21 @@ function Save-SeedCommit {
 
     if (Test-Path -LiteralPath (Join-Path $SeedDir '.git')) { throw "The seed author already created a git repository in $SeedDir" }
     Add-MissingGitignoreEntries -SeedDir $SeedDir -Entries @('target/', '.tmp/')
-    $identity = @('-c', 'user.name=exercise-lab', '-c', 'user.email=exercise-lab@localhost', '-c', 'core.autocrlf=false')
+    $identity = $script:GitIdentity
     & git -C $SeedDir init -q -b main
     & git -C $SeedDir @identity add -A
     & git -C $SeedDir @identity commit -q -m 'Initial seed'
     if ($LASTEXITCODE -ne 0) { throw "git commit failed in $SeedDir" }
-    & git -C $SeedDir tag seed
+    & git -C $SeedDir tag $script:SeedTag
 }
 
-function Assert-SeedFolderIsFree {
-    param([string]$SeedDir)
+function Assert-FolderIsFree {
+    param([string]$Path)
 
-    if ((Test-Path -LiteralPath $SeedDir) -and @(Get-ChildItem -LiteralPath $SeedDir -Force).Count -gt 0) {
-        throw "Seed folder is not empty: $SeedDir (delete it to regenerate the seed)"
+    if ((Test-Path -LiteralPath $Path) -and @(Get-ChildItem -LiteralPath $Path -Force).Count -gt 0) {
+        throw "Folder is not empty: $Path (delete it to regenerate)"
     }
-    New-Item -ItemType Directory -Path $SeedDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $Path -Force | Out-Null
 }
 
 function Assert-IsolationAuditPassed {
@@ -136,8 +151,13 @@ function Assert-IsolationAuditPassed {
 
     $audit = Test-RunIsolation -ExportPath $ExportPath -AllowedRoot $AllowedRoot
     if (-not $audit.Passed) {
-        throw "Seed isolation audit failed:`n$(@($audit.Violations) -join "`n")"
+        throw "Isolation audit failed:`n$(@($audit.Violations) -join "`n")"
     }
+}
+
+function Get-MavenTrustEnvironment {
+    # The agent's own `mvn` inherits this too, so a corporate TLS proxy does not break dependency downloads.
+    @{ MAVEN_OPTS = "$env:MAVEN_OPTS -Djavax.net.ssl.trustStoreType=Windows-ROOT".Trim() }
 }
 
 function Invoke-SeedStage {
@@ -155,14 +175,12 @@ function Invoke-SeedStage {
     $exportDir = Join-Path $budgetDir "$Domain\s0"
     $title = "$Domain-s0-seed"
 
-    Assert-SeedFolderIsFree -SeedDir $seedDir
+    Assert-FolderIsFree -Path $seedDir
     New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
     $seedPromptFile = Join-Path $promptDir 's0-seed.md'
     [IO.File]::WriteAllText($seedPromptFile, (Get-SeedPrompt -Domain $Domain), [Text.UTF8Encoding]::new($false))
 
-    # The agent's own `mvn` inherits this too, so a corporate TLS proxy does not break dependency downloads.
-    $mavenEnvironment = @{ MAVEN_OPTS = "$env:MAVEN_OPTS -Djavax.net.ssl.trustStoreType=Windows-ROOT".Trim() }
-    $null = Invoke-WithEnvironment $mavenEnvironment {
+    $null = Invoke-WithEnvironment (Get-MavenTrustEnvironment) {
         $launchArguments = @{ WorkDir = $seedDir; PromptFile = $seedPromptFile; Title = $title; ExportDir = $exportDir }
         $session = Invoke-BudgetedLaunch -Launcher $Launcher -LaunchArguments $launchArguments -BudgetDir $budgetDir
 
@@ -191,4 +209,299 @@ function Invoke-SeedStage {
         Write-Host "$Domain seed: $mainClassCount main classes, green after $fixRound fix round(s), session cost `$$($session.Cost), $($session.Minutes) min"
     }
     $seedDir
+}
+
+function Get-RoadmapPrompt {
+    param([Parameter(Mandatory)][string]$SeedDir)
+
+    $readme = [IO.File]::ReadAllText((Join-Path $SeedDir 'README.md')).TrimEnd()
+    $apiDoc = [IO.File]::ReadAllText((Join-Path $SeedDir 'docs\api.md')).TrimEnd()
+    [IO.File]::ReadAllText($script:RoadmapPromptTemplate).
+        Replace('{{README}}', $readme).
+        Replace('{{API_DOC}}', $apiDoc)
+}
+
+function Get-RoadmapTickets {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $text = [IO.File]::ReadAllText($Path)
+    $headings = @([regex]::Matches($text, '(?m)^## T(\d{2})[ \t:.\-]*(.*?)[ \t\r]*$'))
+    for ($index = 0; $index -lt $headings.Count; $index++) {
+        $heading = $headings[$index]
+        $bodyStart = $heading.Index + $heading.Length
+        $bodyEnd = if ($index + 1 -lt $headings.Count) { $headings[$index + 1].Index } else { $text.Length }
+        [pscustomobject]@{
+            Number = [int]$heading.Groups[1].Value
+            Title  = $heading.Groups[2].Value
+            Body   = $text.Substring($bodyStart, $bodyEnd - $bodyStart).Trim()
+        }
+    }
+}
+
+function Get-RoadmapProblem {
+    param($Tickets, [int]$ExpectedCount)
+
+    $tickets = @($Tickets)
+    if ($tickets.Count -ne $ExpectedCount) {
+        return "expected $ExpectedCount sections headed '## T01' to '## T$('{0:D2}' -f $ExpectedCount)' but found $($tickets.Count)"
+    }
+    for ($index = 0; $index -lt $tickets.Count; $index++) {
+        $expectedNumber = $index + 1
+        if ($tickets[$index].Number -ne $expectedNumber) {
+            return "section $expectedNumber must be headed '## T$('{0:D2}' -f $expectedNumber)' but is headed '## T$('{0:D2}' -f $tickets[$index].Number)'"
+        }
+        if (-not $tickets[$index].Title) { return "section T$('{0:D2}' -f $expectedNumber) has no title" }
+    }
+}
+
+function Write-RoadmapFixPrompt {
+    param([string]$Path, [string]$Problem, [int]$ExpectedCount)
+
+    $text = "The file tickets.md is not valid: $Problem. Fix it so that it holds exactly $ExpectedCount tickets, each one a section whose heading has the form ``## T01 Short title`` (two-digit numbers in order, no other ``##`` headings). Keep the content of the tickets. Do not ask questions; nobody will answer."
+    [IO.File]::WriteAllText($Path, $text, [Text.UTF8Encoding]::new($false))
+}
+
+function Invoke-RoadmapStage {
+    param(
+        [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
+        [string]$LabRoot = $script:DefaultLabRoot,
+        [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun}
+    )
+
+    $domainRoot = Join-Path $LabRoot $Domain
+    $seedDir = Join-Path $domainRoot 'seed'
+    $roadmapDir = Join-Path $domainRoot 'roadmap'
+    $promptDir = Join-Path $domainRoot 'prompts'
+    $budgetDir = Join-Path $LabRoot 'exports'
+    $exportDir = Join-Path $budgetDir "$Domain\s1"
+    $title = "$Domain-s1-roadmap"
+    $ticketsFile = Join-Path $roadmapDir 'tickets.md'
+
+    Assert-FolderIsFree -Path $roadmapDir
+    New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
+    $roadmapPromptFile = Join-Path $promptDir 's1-roadmap.md'
+    [IO.File]::WriteAllText($roadmapPromptFile, (Get-RoadmapPrompt -SeedDir $seedDir), [Text.UTF8Encoding]::new($false))
+
+    $launchArguments = @{ WorkDir = $roadmapDir; PromptFile = $roadmapPromptFile; Title = $title; ExportDir = $exportDir }
+    $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -LaunchArguments $launchArguments -BudgetDir $budgetDir -Estimate $script:RoadmapEstimateUsd
+
+    $fixRound = 0
+    while ($problem = Get-RoadmapProblem -Tickets @(Get-RoadmapTickets -Path $ticketsFile) -ExpectedCount $script:RoadmapTicketCount) {
+        if ($fixRound -ge $script:MaxFixRounds) {
+            throw "Roadmap still invalid after $($script:MaxFixRounds) correction rounds: $problem"
+        }
+        $fixRound++
+        $fixPromptFile = Join-Path $promptDir "s1-fix-$fixRound.md"
+        Write-RoadmapFixPrompt -Path $fixPromptFile -Problem $problem -ExpectedCount $script:RoadmapTicketCount
+        $fixArguments = @{
+            WorkDir = $roadmapDir; PromptFile = $fixPromptFile; Title = $title; ExportDir = $exportDir
+            ContinueSessionId = $session.SessionId
+        }
+        $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -LaunchArguments $fixArguments -BudgetDir $budgetDir -Estimate $script:RoadmapEstimateUsd
+    }
+
+    Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $roadmapDir
+    Write-Host "$Domain roadmap: $($script:RoadmapTicketCount) tickets, $fixRound correction round(s), session cost `$$($session.Cost), $($session.Minutes) min"
+    $ticketsFile
+}
+
+function Get-Personas {
+    @(Get-Content -LiteralPath $script:PersonasFile -Raw | ConvertFrom-Json)
+}
+
+function Get-DeveloperPrompt {
+    param([Parameter(Mandatory)]$Persona, [Parameter(Mandatory)]$Ticket)
+
+    $ticketText = "# $($Ticket.Title)`n`n$($Ticket.Body)"
+    [IO.File]::ReadAllText($script:DeveloperPromptTemplate).
+        Replace('{{PERSONA}}', $Persona.text).
+        Replace('{{TICKET}}', $ticketText)
+}
+
+# Text of the session's final turn only: assistant messages after the last user message.
+function Get-LastAssistantText {
+    param([Parameter(Mandatory)][string]$ExportPath)
+
+    $messages = @((Get-Content -LiteralPath $ExportPath -Raw | ConvertFrom-Json).messages)
+    $lastUserIndex = -1
+    for ($index = 0; $index -lt $messages.Count; $index++) {
+        if ($messages[$index].type -eq 'user') { $lastUserIndex = $index }
+    }
+    $finalTurn = @($messages | Select-Object -Skip ($lastUserIndex + 1) | Where-Object { $_.type -eq 'assistant' })
+    $texts = foreach ($message in $finalTurn) {
+        foreach ($part in @($message.content)) {
+            if ($part.type -eq 'text' -and $part.text) { $part.text }
+        }
+    }
+    (@($texts) -join "`n").Trim()
+}
+
+function Get-CommitMessage {
+    param([string]$SessionAnswer, [Parameter(Mandatory)][string]$FallbackTitle)
+
+    $firstLine = @($SessionAnswer -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -First 1)[0]
+    $message = "$firstLine".Trim().Trim('"', "'", '`').Trim()
+    if (-not $message) { return "Implement $FallbackTitle" }
+    if ($message.Length -gt $script:MaxCommitMessageLength) { return $message.Substring(0, $script:MaxCommitMessageLength) }
+    $message
+}
+
+function Save-HistoryCommit {
+    param([Parameter(Mandatory)][string]$HistoryDir, [Parameter(Mandatory)][string]$Message)
+
+    $identity = $script:GitIdentity
+    & git -C $HistoryDir @identity add -A
+    & git -C $HistoryDir @identity diff --cached --quiet
+    if ($LASTEXITCODE -eq 0) { throw 'nothing to commit: the developer session changed no file' }
+    & git -C $HistoryDir @identity commit -q -m $Message
+    if ($LASTEXITCODE -ne 0) { throw "git commit failed in $HistoryDir" }
+    (& git -C $HistoryDir rev-parse --short HEAD) -join ''
+}
+
+function Invoke-TicketSession {
+    param([Parameter(Mandatory)]$Ticket, [Parameter(Mandatory)]$Persona, [Parameter(Mandatory)][hashtable]$Context)
+
+    $ticketId = 'T{0:D2}' -f $Ticket.Number
+    $title = "$($Context.Domain)-s2-$ticketId"
+    $sessionArguments = @{ Launcher = $Context.Launcher; BudgetDir = $Context.BudgetDir }
+    $launchBase = @{ WorkDir = $Context.HistoryDir; Title = $title; ExportDir = $Context.ExportDir }
+
+    $promptFile = Join-Path $Context.PromptDir "s2-$ticketId.md"
+    [IO.File]::WriteAllText($promptFile, (Get-DeveloperPrompt -Persona $Persona -Ticket $Ticket), [Text.UTF8Encoding]::new($false))
+    $session = Invoke-BudgetedLaunch @sessionArguments -LaunchArguments ($launchBase + @{ PromptFile = $promptFile })
+
+    $fixRound = 0
+    while (-not ($build = & $Context.BuildRunner -WorkDir $Context.HistoryDir).Passed) {
+        if ($fixRound -ge $script:MaxFixRounds) {
+            throw "build red after $($script:MaxFixRounds) fix rounds:`n$($build.Output)"
+        }
+        $fixRound++
+        $fixPromptFile = Join-Path $Context.PromptDir "s2-$ticketId-fix-$fixRound.md"
+        Write-SeedFixPrompt -Path $fixPromptFile -BuildOutput $build.Output
+        $session = Invoke-BudgetedLaunch @sessionArguments -LaunchArguments ($launchBase + @{ PromptFile = $fixPromptFile; ContinueSessionId = $session.SessionId })
+    }
+
+    $messagePromptFile = Join-Path $Context.PromptDir "s2-$ticketId-message.md"
+    [IO.File]::WriteAllText($messagePromptFile, $script:CommitMessageRequest, [Text.UTF8Encoding]::new($false))
+    $session = Invoke-BudgetedLaunch @sessionArguments -LaunchArguments ($launchBase + @{ PromptFile = $messagePromptFile; ContinueSessionId = $session.SessionId })
+
+    # The export now holds the whole session (work, fix rounds and the commit-message turn), so one audit covers all of it.
+    Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $Context.HistoryDir
+    $message = Get-CommitMessage -SessionAnswer (Get-LastAssistantText -ExportPath $session.ExportPath) -FallbackTitle $Ticket.Title
+    $commit = Save-HistoryCommit -HistoryDir $Context.HistoryDir -Message $message
+
+    [pscustomobject]@{
+        Ticket    = $ticketId
+        Title     = $Ticket.Title
+        Persona   = $Persona.name
+        FixRounds = $fixRound
+        Cost      = $session.Cost
+        Minutes   = $session.Minutes
+        Commit    = $commit
+        Message   = $message
+    }
+}
+
+function Get-TestMethodCount {
+    param([Parameter(Mandatory)][string]$Repo)
+
+    $testSources = Join-Path $Repo 'src\test\java'
+    if (-not (Test-Path -LiteralPath $testSources)) { return 0 }
+    @(Get-ChildItem -LiteralPath $testSources -Recurse -Filter *.java -File |
+            Select-String -Pattern '^\s*@(Parameterized|Repeated)?Test\b').Count
+}
+
+function Get-CommitCountSinceSeed {
+    param([Parameter(Mandatory)][string]$Repo)
+
+    & git -C $Repo rev-parse --verify -q "refs/tags/$($script:SeedTag)" *> $null
+    $range = if ($LASTEXITCODE -eq 0) { "$($script:SeedTag)..HEAD" } else { 'HEAD' }
+    [int](& git -C $Repo rev-list --count $range)
+}
+
+function Get-CpdBlockCount {
+    param([Parameter(Mandatory)][string]$SourceDirectory)
+
+    (Measure-StaticQuality -SourceDirectory $SourceDirectory).CpdBlocks
+}
+
+function Get-HistoryReport {
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild},
+        [scriptblock]$CpdCounter = ${function:Get-CpdBlockCount}
+    )
+
+    $build = & $BuildRunner -WorkDir $Repo
+    [pscustomobject]@{
+        MainClasses = Get-MainClassCount -SeedDir $Repo
+        Tests       = Get-TestMethodCount -Repo $Repo
+        TestsPass   = [bool]$build.Passed
+        CpdBlocks   = & $CpdCounter -SourceDirectory (Join-Path $Repo 'src\main\java')
+        Commits     = Get-CommitCountSinceSeed -Repo $Repo
+    }
+}
+
+function Save-JsonFile {
+    param([string]$Path, $Value)
+
+    ConvertTo-Json -InputObject $Value -Depth 5 | Set-Content -LiteralPath $Path -Encoding UTF8
+}
+
+function Invoke-HistoryStage {
+    param(
+        [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
+        [string]$LabRoot = $script:DefaultLabRoot,
+        [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun},
+        [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild},
+        [scriptblock]$CpdCounter = ${function:Get-CpdBlockCount}
+    )
+
+    $domainRoot = Join-Path $LabRoot $Domain
+    $seedDir = Join-Path $domainRoot 'seed'
+    $historyDir = Join-Path $domainRoot 'history'
+    $promptDir = Join-Path $domainRoot 'prompts'
+    $budgetDir = Join-Path $LabRoot 'exports'
+    $ticketsFile = Join-Path $domainRoot 'roadmap\tickets.md'
+
+    $tickets = @(Get-RoadmapTickets -Path $ticketsFile)
+    if ($tickets.Count -eq 0) { throw "No tickets found in $ticketsFile (run the roadmap stage first)" }
+    $personas = Get-Personas
+
+    Assert-FolderIsFree -Path $historyDir
+    New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
+    & git clone -q --no-hardlinks $seedDir $historyDir
+    if ($LASTEXITCODE -ne 0) { throw "git clone of $seedDir failed" }
+    New-RunTempDirectory -WorkDir $historyDir | Out-Null
+
+    $context = @{
+        Domain = $Domain; HistoryDir = $historyDir; PromptDir = $promptDir; BudgetDir = $budgetDir
+        ExportDir = Join-Path $budgetDir "$Domain\s2"; Launcher = $LauncherScript; BuildRunner = $BuildRunner
+    }
+    $ticketLog = [System.Collections.Generic.List[object]]::new()
+    $ticketLogFile = Join-Path $domainRoot 'history-tickets.json'
+
+    $null = Invoke-WithEnvironment (Get-MavenTrustEnvironment) {
+        for ($index = 0; $index -lt $tickets.Count; $index++) {
+            $ticket = $tickets[$index]
+            $ticketId = 'T{0:D2}' -f $ticket.Number
+            try {
+                $entry = Invoke-TicketSession -Ticket $ticket -Persona $personas[$index % $personas.Count] -Context $context
+            }
+            catch {
+                throw "history stopped at ${ticketId}: $($_.Exception.Message)"
+            }
+            $ticketLog.Add($entry)
+            Save-JsonFile -Path $ticketLogFile -Value $ticketLog.ToArray()
+            Write-Host "$Domain $($entry.Ticket) [$($entry.Persona)]: $($entry.FixRounds) fix round(s), `$$($entry.Cost), $($entry.Minutes) min, $($entry.Commit) $($entry.Message)"
+        }
+
+        & git -C $historyDir tag $script:StartTag
+        if ($LASTEXITCODE -ne 0) { throw "git tag $($script:StartTag) failed in $historyDir" }
+        $report = Get-HistoryReport -Repo $historyDir -BuildRunner $BuildRunner -CpdCounter $CpdCounter
+        Save-JsonFile -Path (Join-Path $domainRoot 'history-report.json') -Value $report
+        Write-Host "$Domain history: $($report.Commits) commits, $($report.MainClasses) main classes, $($report.Tests) tests (pass: $($report.TestsPass)), $($report.CpdBlocks) CPD blocks"
+    }
+    $historyDir
 }
