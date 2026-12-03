@@ -108,6 +108,70 @@ The score must include what does separate them: tests written or coverage of the
 in the guideline), duplication on the diff, and cost. It must also include whether the participant can explain the
 decisions the agent took.
 
+## Spike 4: bigger legacy codebase, Sonnet 5.5 (medium) (2026-12-03)
+
+The starting apps grew to about 90–100 main classes, with realistic legacy texture:
+
+- a god service and two inconsistent ways of doing the same thing (old and new);
+- side effects through Spring events and listeners;
+- a scheduled job and a cache.
+
+The new paths are real extra entry points for the same ticket rules:
+
+- **Task tracker:** CSV import, a recurring job, duplicate, and project auto-assignment.
+- **Library:** a legacy copy-status updater used by the stocktake import and the transit write-off, a second shelf
+  expiry in the nightly job, and the kiosk's own balance calculation.
+
+The tickets are unchanged. Checks 1–20 are unchanged, plus up to 6 new fair checks for the legacy paths. A
+`coverage.ps1` script (JaCoCo) measures line coverage of the changed or added classes, using the participant's own
+tests.
+
+| Domain | Start app | Reference solution |
+|---|---|---|
+| Task tracker (99 classes) | 1 / 25 | 25 / 25 |
+| Library (90 classes) | 8 / 26 | 26 / 26 |
+
+| Domain | Run | Hidden checks | New tests | Coverage of changed code | PMD | CPD blocks | Cost | Time |
+|---|---|---|---|---|---|---|---|---|
+| Task tracker | start app | 1 / 25 | — | — | 17 | 0 | — | — |
+| Task tracker | one-shot | **25 / 25** | 2 | 91.3% | 18 | 0 | $0.16 | 3.6 min |
+| Task tracker | process | **25 / 25** | 27 | 94.5% | 19 | 0 | $0.47 | 6.1 min |
+| Library | start app | 8 / 26 | — | — | 16 | 2 | — | — |
+| Library | one-shot | **26 / 26** | 9 | 95.9% | 17 | 4 | $0.30 | 4.4 min |
+| Library | process | **26 / 26** | many (105 tests total) | 96.4% | 17 | 3 | $0.83 | 15.0 min |
+
+### Findings
+
+1. **The legacy texture did not break the one-shot either.** Sonnet medium found the legacy paths in both
+   domains: CSV import, the recurring job, auto-assignment, the kiosk balance, the import and the nightly expiry. It
+   passed every check, including the 5–6 new ones.
+2. **The README hints made this easy.** Both builders documented every duplicate path in the README, as the fairness
+   rule requires ("discoverable, not hidden"). The agents read the README first. Fair, findable paths are exactly what
+   one pass handles.
+3. **Coverage of changed code barely separates the runs:** 91–96% for all four. Even the one-shot wrote tests that
+   cover its changes. The task-tracker one-shot wrote only 2 tests, but they cover the redistribution paths broadly.
+4. **Duplication again separates by one block in the library only** (4 vs. 3).
+5. **The process run found real latent bugs the one-shot did not report.** For example, the library process run found
+   that the legacy updater overwrote a listener's change on a detached entity, and it consolidated three copies of the
+   fines check into one. None of the hidden checks or metrics see this.
+6. **The process run costs 3× as much and takes 1.7–3.4× as long.**
+
+### Conclusion across all spikes
+
+Under the fairness rule (everything derivable and discoverable), neither the domain, nor ticket size, nor codebase
+size and legacy texture makes a mid-tier model fail a one-shot on correctness. The measurable differences between
+one-shot and process are small:
+
+- test count;
+- duplication;
+- and on the cost side, the process run costs 2–3× more.
+
+The real differences are qualitative: decisions written down, latent bugs found, duplicated rules consolidated.
+Automatic metrics barely see them.
+
+The exercise and its scoring therefore need a decision on what the workshop sets out to prove. Correctness alone will
+not show a gap.
+
 ## Fairness notes from the builders
 
 - **Library spike 2:** 6 / 20 checks pass on the start app (regression guards). Check 11 (refusing `AVAILABLE` on a
