@@ -237,6 +237,8 @@ function Measure-ExistingTestsAndCoverage {
         [pscustomobject]@{
             ExistingTests   = $(if ($allPassed) { 'PASS' } else { 'FAIL' })
             ChangedCoverage = $coverage
+            TestCount       = $cases.Count
+            FailedTests     = @($cases | Where-Object { Test-CaseFailed $_ } | ForEach-Object { "$($_.classname).$($_.name): $(Get-CaseFailureMessage $_)" })
         }
     } finally {
         Remove-Item $copy -Recurse -Force -ErrorAction SilentlyContinue
@@ -339,6 +341,8 @@ function Measure-Run {
         HiddenPassed    = $hidden.Passed
         HiddenTotal     = $hidden.Total
         ExistingTests   = $existing.ExistingTests
+        ExistingTestCount = $existing.TestCount
+        FailedTests     = $existing.FailedTests
         ChangedCoverage = $existing.ChangedCoverage
         CpdBlocks       = $qualityNow.CpdBlocks
         CpdDelta        = $qualityNow.CpdBlocks - $qualityStart.CpdBlocks

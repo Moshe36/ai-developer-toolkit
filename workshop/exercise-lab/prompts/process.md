@@ -1,0 +1,3 @@
+Before writing code: read the codebase (main, tests, docs) and write down its conventions. For each rule in the ticket, list every code path in this codebase that can violate or interact with it, and every collision with existing behaviour or existing tests. Write down open questions and the decision you take for each. Then write a short plan. Implement test-first: for each step write a failing test, then the code, following the existing conventions, with small, well-named methods and no duplication. Finally run the full test suite and re-check your diff against your list of paths and collisions. Do not ask questions; nobody will answer. Do not commit.
+
+{{TICKET}}
