@@ -77,6 +77,37 @@ Opus found every hidden path on its own: reopening, bulk assign, still-open over
 - **Domain choice:** either works. Library has more natural rules for later parts. Task tracker has the existing
   frontend for the React port.
 
+## Spike 3: Sonnet 5.5 (medium), the chosen middle-ground model (2026-12-03)
+
+The tickets, prompts, starting repos and hidden checks are the same as in spike 2. Only the model changed.
+
+| Domain | Run | Hidden checks | Existing tests | New tests written | PMD | CPD blocks | Max / avg complexity | Cost | Time |
+|---|---|---|---|---|---|---|---|---|---|
+| Task tracker | one-shot | **20 / 20** | PASS | **0** | 6 | 0 | 8 / 1.55 | $0.14 | 2.7 min |
+| Task tracker | process | **20 / 20** | PASS | 31 | 6 | 0 | 8 / 1.51 | $0.31 | 4.2 min |
+| Library | one-shot | **20 / 20** | PASS | some (count not reported) | 8 | **4** | 9 / 1.41 | $0.20 | 2.8 min |
+| Library | process | **20 / 20** | PASS | 23 | 8 | 3 | 9 / 1.37 | $0.37 | 6.1 min |
+
+### Findings
+
+1. **Sonnet medium one-shots both bigger parts at full marks too.** For these tickets, the middle-ground model is no
+   weaker than Opus.
+2. **It costs about 3–4× less than Opus** for the same correctness ($0.14–0.37 vs. $0.57–1.09).
+3. **The first visible gap is test discipline, not correctness.** The task-tracker one-shot wrote **zero** tests for
+   the new behaviour, while the process run wrote 31. The hidden checks don't see this. A "tests written" or coverage
+   metric would.
+4. **The duplication gap is small but measurable on the library:** 4 CPD blocks for the one-shot vs. 3 for the
+   process run (the start app had 2).
+5. **The process run costs about 2× the one-shot** with Sonnet as well, and buys tests, slightly less duplication and
+   documented decisions, but no correctness.
+
+### Implication
+
+With Sonnet medium as the workshop model, correctness from hidden checks alone does not separate the ways of working.
+The score must include what does separate them: tests written or coverage of the changed code (JaCoCo/CRAP, already
+in the guideline), duplication on the diff, and cost. It must also include whether the participant can explain the
+decisions the agent took.
+
 ## Fairness notes from the builders
 
 - **Library spike 2:** 6 / 20 checks pass on the start app (regression guards). Check 11 (refusing `AVAILABLE` on a
