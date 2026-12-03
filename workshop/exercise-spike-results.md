@@ -216,3 +216,228 @@ that extend the same code.
   exactly one log entry.
 - **Library spike 1:** a stale `target/surefire-reports` file named `FinesApiTest` was present during the one-shot.
   It was a minor leak with no effect on the result. Spike 2 deleted `target/`.
+
+## Spike 6: honest pipeline (2026-12-03)
+
+Spikes 1–5 were built by one agent that wrote the code, the ticket and the checks, ran once per cell and inherited its
+session's instructions (see the [spec](../docs/superpowers/specs/2026-12-03-exercise-honest-spike-design.md), section 1).
+This spike rebuilds the pipeline so that no role sees a later role's material, and runs each cell 5 times. The plan is
+[here](../docs/superpowers/plans/2026-12-03-exercise-honest-spike.md).
+
+### Method
+
+- **Model:** `github-copilot/claude-sonnet-5.5#medium` for every role and every run.
+- **Pipeline:** S0 seed → S1 roadmap → S2 simulated history (24 commits, one fresh developer session per ticket,
+  personas Careful / Rushed / New hire / Refactorer round-robin) → S3 exercise ticket → S4 hidden checks plus a reference
+  solution from a separate session → S5 runs (5 per cell, 20 in total) → S6 scripted scoring and audit → S7 this report.
+- **Isolation:** every LLM session is its own `opencode run --standalone` process in its own folder, with a clean config
+  (no skills, plugins, MCP servers, global instructions or `AGENTS.md`; proven by a probe). Facilitator material lives in
+  `C:\Users\moshemoa\exercise-lab\`, runs in `C:\Users\moshemoa\exercise-runs\`. Each run is a fresh clone of the final
+  repo with its git history, no remotes and no tags besides `ex-start`.
+- **Blind roles:** the history developers, the ticket author, the check author and the solution author are different
+  sessions. Each sees only its listed inputs (spec section 4).
+- **Frozen prompts:** the one-shot and process prompts are copied verbatim from spec section 4.2 and checked by a test.
+  The process prompt names no domain words.
+- **Human gates (all passed):** Moshe approved both seeds; at the history gate the first 12-ticket histories were small
+  (CPD 0), so Moshe had each extended to 24 tickets; Moshe approved the tickets and checks after a fairness rework
+  (below).
+- **Real-difference rule** (spec section 7): a difference is real only if the two cells' ranges do not overlap, or the
+  medians differ by more than the larger range. Touching ranges count as overlapping. 5 runs per cell is a small sample.
+- **Tokens** (spec section 7) were read from `info.tokens` in each run's session export. "Total" is input + output +
+  reasoning + cache read + cache write (cache read is about 80–90% of it). "Output" is the output-token count. The
+  scorer does not store tokens, so the real-difference column for them was computed here with the same rule.
+
+#### What was reworked on the way
+
+- **Histories:** the first 12-ticket histories were small (tasks 9 classes, library 14). Moshe asked for 12 more
+  tickets each; a fresh roadmap session saw the then-current README and `api.md`, as a PM would. Two history sessions
+  (tasks T06, library T08) were first stopped by audit false positives; the audit was corrected (an errored tool call
+  that touched nothing no longer counts, and a regex `\|` is not a path), and the history resumed from the last commit.
+- **Tickets and checks, attempt 1 (discarded, kept as `attempt-1\`):** review found the first checks unfair. The library
+  checks all depended on an endpoint the ticket did not name; the tasks checks skipped when a request shape was unknown.
+  The harness was changed so that the ticket names every brand-new operation once, with at most 8 rules, and every
+  route a check uses must be in the ticket or in `docs/api.md`. Rejections assert only "4xx and nothing changed" unless
+  the ticket or documented convention fixes the code. S3, S4 and the solution were re-run from scratch with fresh
+  sessions. Attempt 2 needed no correction rounds, no blind re-run, no feedback round and dropped no checks.
+
+### Tasks domain
+
+| | |
+|---|---|
+| Seed | 9 main classes (Moshe approved) |
+| History | 24 tickets, 24 commits, 0 fix rounds, every audit passed |
+| `ex-start` | 12 main classes, 30 tests (green), CPD 1 block, PMD 10, controller 548 lines |
+| Ticket | "Hand over a member's open work to a colleague": 8 rules, 1 new operation |
+| Hidden checks | 20 |
+| Start score | 6 / 20 (checks 07–10 pass without any feature, because a missing route also answers 4xx with nothing changed) |
+| Solution score | 20 / 20, existing tests PASS, changed-code coverage 97.8, CPD 1 (Δ 0), PMD 10 (Δ 0), +157 / −1 lines, 5 files |
+
+Ticket, as given to the runs:
+
+~~~markdown
+# Hand over a member's open work to a colleague
+
+When someone goes on leave or leaves the team, an operator wants to move all of that person's open tasks to another member in one step, instead of reassigning them one by one.
+
+## Business rules
+
+- All tasks of the first member that are `TODO` or `IN_PROGRESS` are given to the second member. Tasks that are `DONE` stay with the first member.
+- Moved tasks keep their status, title, description, priority and due date; only the assignee changes.
+- The second member must be a different person than the first member.
+- Both members must exist.
+- Tasks that are `IN_PROGRESS` count toward the second member's WIP limit, together with the tasks they already have in progress. If the handover would take them over their limit, nothing is moved at all.
+- The handover is all or nothing: either every open task is moved or none is.
+- If the first member has no open tasks, the handover succeeds and reports that zero tasks were moved.
+- The result tells the client how many tasks were moved and which ones.
+
+## API notes (agreed with frontend)
+
+- POST /members/{id}/handover: the client sends `{ "toMemberId": 2 }`, where `{id}` is the member giving up the tasks. It gets back `{ "fromMemberId": 1, "toMemberId": 2, "movedCount": 3, "taskIds": [4, 7, 9] }`.
+~~~
+
+Median [min–max] over 5 runs per cell:
+
+| Metric | One-shot | Process | Real difference? |
+|---|---|---|---|
+| Hidden checks passed (of 20) | 20 [20–20] | 20 [20–20] | no |
+| Existing tests | PASS ×5 (a first scoring of run 1 failed, see audit) | PASS ×5 | no |
+| Tests in the repo after the run | 31 [31–32] | 35 [35–35] | **yes** |
+| Coverage of changed classes, % | 97.8 [96.7–97.8] | 97.8 [97.8–98.1] | no |
+| CPD blocks (Δ vs `ex-start`) | 1 [1–1] (Δ 0) | 1 [1–1] (Δ 0) | no |
+| PMD violations (Δ) | 10 [10–10] (Δ 0) | 10 [10–10] (Δ 0) | no |
+| Lines added | 95 [79–107] | 182 [174–183] | **yes** |
+| Lines removed | 0 [0–1] | 1 [0–3] | no |
+| Files touched | 3 [3–4] | 5 [4–5] | **yes** (ranges overlap; median gap 2 > range 1) |
+| Cost, USD | 0.074 [0.059–0.101] | 0.147 [0.138–0.181] | **yes** |
+| Wall time, min | 1.70 [1.20–1.99] | 2.67 [2.13–5.47] | **yes** |
+| Total tokens | 182,693 [150,401–286,414] | 610,331 [472,107–749,233] | **yes** |
+| Output tokens | 5,164 [3,455–7,129] | 8,830 [7,911–9,098] | **yes** |
+
+### Library domain
+
+| | |
+|---|---|
+| Seed | 10 main classes (Moshe approved) |
+| History | 24 tickets, 24 commits, 0 fix rounds, every audit passed |
+| `ex-start` | 18 main classes, 51 tests (green), CPD 0 blocks, PMD 9, controller 717 lines |
+| Ticket | "Fee waivers for members": 8 rules, 2 new operations |
+| Hidden checks | 22 |
+| Start score | 0 / 22 |
+| Solution score | 22 / 22, existing tests PASS, changed-code coverage 99.2, CPD 0 (Δ 0), PMD 10 (Δ 1), +319 / −5 lines, 6 files |
+
+Ticket, as given to the runs:
+
+~~~markdown
+# Fee waivers for members
+
+Staff sometimes need to forgive part or all of a member's fees, for example when a book was returned late because the library was closed. Let staff record a waiver with a reason, so the member's balance goes down without pretending money was paid.
+
+## Business rules
+
+- Staff can waive an amount of a member's outstanding balance. Every waiver needs a reason: a non-blank text of at most 200 characters.
+- The waived amount must be greater than zero, have at most 2 decimal places, and cannot be more than the member's current balance. Anything else is rejected and nothing changes.
+- A waiver lowers the member's balance exactly as a payment does. This applies everywhere the balance is used: member details and lists, the member summary, and the rule that blocks checkouts at a balance of 5.00 or more. A waiver that brings the balance below 5.00 unblocks the member immediately.
+- Waivers are separate from payments: a waiver is never shown as a payment, and the payment history stays as it is today.
+- A waiver records the time it was made, using the library's usual clock.
+- Waivers are permanent: they cannot be edited or deleted, so a mistaken waiver is not corrected in place.
+- Waivers can be made for members whose membership has expired, just like payments.
+- Removing a member keeps their waivers on record, as is done for payments and loans.
+
+## API notes (agreed with frontend)
+
+- POST /members/{memberId}/waivers: client sends `amount` and `reason`; gets back the created waiver with `id`, `memberId`, `amount`, `reason` and `waivedAt`.
+- GET /members/{memberId}/waivers: gets back the member's waivers, newest first, each with `id`, `memberId`, `amount`, `reason` and `waivedAt`; an empty list when there are none.
+~~~
+
+Median [min–max] over 5 runs per cell:
+
+| Metric | One-shot | Process | Real difference? |
+|---|---|---|---|
+| Hidden checks passed (of 22) | 22 [22–22] | 22 [22–22] | no |
+| Existing tests | PASS ×5 | PASS ×5 | no |
+| Tests in the repo after the run | 53 [52–54] | 61 [59–66] | **yes** |
+| Coverage of changed classes, % | 99.2 [99.2–99.2] | 99.5 [99.5–99.5] | **yes by the rule, but 0.3 points** |
+| CPD blocks (Δ vs `ex-start`) | 0 [0–0] (Δ 0) | 0 [0–0] (Δ 0) | no |
+| PMD violations (Δ) | 10 [10–10] (Δ 1) | 10 [10–10] (Δ 1) | no |
+| Lines added | 252 [235–265] | 402 [357–454] | **yes** |
+| Lines removed | 2 [2–4] | 11 [4–13] | no (median gap 9 = range 9) |
+| Files touched | 6 [5–6] | 6 [6–7] | no |
+| Cost, USD | 0.105 [0.083–0.171] | 0.227 [0.163–0.263] | **yes, by the median-gap rule only** (ranges overlap) |
+| Wall time, min | 2.04 [1.74–3.83] | 3.08 [2.38–4.90] | no |
+| Total tokens | 388,302 [282,672–646,860] | 705,671 [479,415–858,100] | no (ranges overlap; gap 317,369 < range 378,685) |
+| Output tokens | 6,702 [5,484–10,373] | 14,378 [10,870–17,997] | **yes** |
+
+### Findings
+
+1. **Correctness is at the ceiling in both domains.** All 10 tasks runs scored 20 / 20 and all 10 library runs 22 / 22.
+   One-shot and process cannot be told apart on hidden checks. The reference solutions scored 20 / 20 and 22 / 22 too.
+2. **The process run does more work and costs about twice as much.** It adds 1.6× (library) to 1.9× (tasks) as many
+   lines, ends with more tests (tasks 35 vs. 31, library 61 vs. 53 in total) and costs 2.0× (tasks) and 2.2× (library)
+   the one-shot's median. Output tokens differ in both domains; total tokens differ in tasks (3.3×) but not in
+   library (1.8×).
+3. **PMD and CPD are flat: the instrument cannot see a difference in this code.** PMD is 10 in all 20 runs: tasks is
+   `ex-start`'s 10 (Δ 0); library is `ex-start`'s 9 plus 1 forced by the new entity's empty constructor (Δ 1 in every
+   run, one-shot and process). CPD is constant per domain (tasks 1, library 0) and equals `ex-start`. "No difference"
+   here means "not measurable with this instrument", not "equal quality".
+4. **Coverage of changed classes is dominated by code that already existed.** Whole changed classes are counted, so
+   the new code is a small share of the lines. The library difference (99.2 vs. 99.5) is correct under the rule,
+   because both cells are constant and their ranges do not overlap, but it is practically meaningless.
+5. **The checks give the exercise no headroom on correctness, and the tasks checks have a free baseline.** In tasks,
+   6 of 20 checks pass on `ex-start` without any feature (checks 07–10 among them); library has none (0 / 22).
+6. **Wall time** differs in tasks (1.7 vs. 2.7 min) and not in library, where the ranges overlap.
+
+### Audit and honesty measures
+
+- **Isolation audit:** 20 of 20 measured runs passed on the first attempt. No run was re-done and no audit was
+  invalidated. The audit also passed for every S3, S4 and solution session, and for all history sessions after the
+  false-positive fix described above.
+- **Scoring re-run (tasks, one-shot 1):** the first scoring reported *existing tests FAIL*. Re-running the same Maven
+  command on the same folder 6 times gave PASS (32 tests) every time; the cause is not confirmed (likely a wall-clock
+  timing test in the history). The score was replaced and the original is kept in
+  `exercise-runs\anomalies\tasks-oneshot-1.first-pass.score.json`. Read this as **19 of 20 runs passed the existing
+  tests the first time**; it is the only such event. The scorer now records the failing test names for any future case.
+- **Held:** clean config (probe-verified), isolation audit 20/20 first time, blind roles, human gates (seeds, history
+  extended to 24 tickets, ticket and checks after a fairness rework), frozen prompts.
+- **Known residuals:**
+  - The tasks history docs (`README.md`, `docs/api.md`) contain control characters (BEL, ESC and others), committed by a
+    history developer who wrote the docs through a PowerShell string. They were kept as natural drift: real brownfield
+    docs rot. The ticket author, check author, solution author and the runs read these docs slightly garbled. The
+    library history docs are clean.
+  - Tasks checks 07–10 are weak on their own (they pass when the endpoint is missing).
+  - The run clones keep `FETCH_HEAD` and a reflog that mention the facilitator path. No run read them.
+  - The measured sessions cost far less than the $1.50 budget reservation per run. The costs are what `info.cost`
+    reports; the pricing model was not verified.
+
+### Total cost
+
+**$9.54 of the $50 cap** (`Get-SpentCost` over all session exports, including the discarded attempt-1 tickets and
+checks and the stopped history sessions). No budget refusal.
+
+| Stage | Tasks | Library |
+|---|---|---|
+| S0 seed | $0.131 | $0.145 |
+| S1 roadmaps (2 parts) | $0.079 | $0.087 |
+| S2 history (24 tickets, includes the stopped attempts) | $1.787 | $2.659 |
+| S3 ticket (both attempts) | $0.102 | $0.104 |
+| S4 checks and solution (both attempts) | $0.919 | $0.696 |
+| S5 20 measured runs | $1.170 | $1.665 |
+| **Total** | **$4.19** | **$5.36** |
+
+### Conclusion (spec section 8)
+
+The section 8 criteria were met: every stage ran with its listed inputs, the audit passed for all 20 counted runs, and
+Moshe approved the seeds, the tickets and the checks. The data answers the spec's question per domain:
+
+- **Tasks (hand over a member's open work).** One-shot and process do **not** differ on correctness: 20 / 20 in all 10
+  runs. Beyond noise they differ on effort: lines added (95 vs. 182), files touched (3 vs. 5), tests (31 vs. 35), cost
+  ($0.074 vs. $0.147), wall time (1.7 vs. 2.7 min) and tokens (total 183k vs. 610k; output 5.2k vs. 8.8k). They do not
+  differ on changed-code coverage, CPD, PMD or lines removed.
+- **Library (fee waivers).** One-shot and process do **not** differ on correctness: 22 / 22 in all 10 runs. Beyond
+  noise they differ on lines added (252 vs. 402), tests (53 vs. 61), output tokens (6.7k vs. 14.4k) and cost ($0.105 vs.
+  $0.227, by the median-gap rule only); coverage differs by 0.3 points and is not meaningful. They do not differ on
+  wall time, total tokens, files touched, lines removed, CPD or PMD.
+- **Overall.** In this one pass, with this exercise and this model, **there is no gap on correctness**: the hidden checks
+  sit at the ceiling in both domains. The only measurable differences are that the process run does and spends about
+  twice as much; the code-quality instruments (PMD, CPD, changed-code coverage) cannot see a difference in either
+  direction on this code. The spike did not show that a one-shot gets it wrong or that the process gets it right. Per D11
+  it makes no recommendation; what to try next is for Moshe and the builder to decide from this data.
