@@ -63,6 +63,7 @@ BeforeAll {
             $isFirstTurn = -not $ContinueSessionId
             if ($isFirstTurn) {
                 Set-Content (Join-Path $WorkDir "src\main\java\$($Title -replace '\W', '_').java") "class X {}"
+                Add-Content (Join-Path $WorkDir 'README.md') $Title
                 New-Item -ItemType Directory -Path (Join-Path $WorkDir '.tmp') -Force | Out-Null
                 Set-Content (Join-Path $WorkDir '.tmp\scratch.txt') 'scratch'
             }
@@ -87,8 +88,14 @@ BeforeAll {
     $script:StubCpdCounter = { param($SourceDirectory) 7 }
 
     function Invoke-StubHistory {
-        param([scriptblock]$Developer = (New-StubDeveloper), [bool[]]$Builds = @($true), [string]$Domain = 'tasks')
-        Invoke-HistoryStage -Domain $Domain -LabRoot $script:Lab -LauncherScript $Developer -BuildRunner (New-StubBuildRunner $Builds) -CpdCounter $script:StubCpdCounter
+        param([scriptblock]$Developer = (New-StubDeveloper), [bool[]]$Builds = @($true), [string]$Domain = 'tasks', [switch]$Resume)
+        Invoke-HistoryStage -Domain $Domain -LabRoot $script:Lab -LauncherScript $Developer -BuildRunner (New-StubBuildRunner $Builds) -CpdCounter $script:StubCpdCounter -Resume:$Resume
+    }
+    function Stop-HistoryAtTicketTwo {
+        $script:FailAuditOnCall = 2
+        { Invoke-StubHistory } | Should -Throw 'history stopped at T02*'
+        $script:FailAuditOnCall = 0
+        $script:Launches.Clear()
     }
 }
 
@@ -314,6 +321,126 @@ Describe 'Invoke-HistoryStage' {
     }
 }
 
+Describe 'Invoke-HistoryStage -Resume' {
+    BeforeEach {
+        $script:Lab = New-LabRoot
+        $script:Launches = [Collections.Generic.List[object]]::new()
+        $script:BuildRuns = 0
+        $script:AuditCalls = 0
+        $script:FailAuditOnCall = 0
+        $null = New-SeedRepo -LabRoot $script:Lab
+        $null = New-TicketsFile -LabRoot $script:Lab -Count 3
+        Mock Test-RunIsolation {
+            $script:AuditCalls++
+            $failing = $script:AuditCalls -eq $script:FailAuditOnCall
+            [pscustomobject]@{ Passed = -not $failing; Violations = $(if ($failing) { @('read outside run folder: C:\secret') } else { @() }) }
+        }
+        $script:HistoryDir = Join-Path $script:Lab 'tasks\history'
+    }
+    AfterEach { Remove-Item $script:Lab -Recurse -Force -ErrorAction SilentlyContinue }
+
+    It 'continues after the last committed ticket in a fresh session and never re-runs committed tickets' {
+        Stop-HistoryAtTicketTwo
+        $firstCommit = Get-GitOutput $script:HistoryDir @('rev-parse', 'HEAD')
+
+        $null = Invoke-StubHistory -Resume
+
+        (Get-GitOutput $script:HistoryDir @('rev-list', '--count', 'seed..HEAD')) | Should -Be '3'
+        (Get-GitOutput $script:HistoryDir @('log', '--format=%H', '--skip=1', 'seed..HEAD')) | Should -Match $firstCommit
+        $ticketLaunches = @($script:Launches | Where-Object { -not $_.ContinueSessionId })
+        $ticketLaunches.Count | Should -Be 2
+        $ticketLaunches[0].Prompt | Should -Match 'UNIQUE-TWO'
+        $ticketLaunches[0].Prompt | Should -Match 'Rushed'
+        $ticketLaunches[1].Prompt | Should -Match 'New hire'
+        @($script:Launches | Where-Object { $_.Prompt -match 'UNIQUE-ONE' }).Count | Should -Be 0
+        (Get-GitOutput $script:HistoryDir @('tag', '--list', 'ex-start')) | Should -Be 'ex-start'
+        (Get-Content (Join-Path $script:Lab 'tasks\history-report.json') -Raw | ConvertFrom-Json).Commits | Should -Be 3
+    }
+
+    It 'drops the uncommitted work of the stopped ticket' {
+        Stop-HistoryAtTicketTwo
+        (Get-Content (Join-Path $script:HistoryDir 'README.md')) | Should -Contain 'tasks-s2-T02'
+
+        $null = Invoke-StubHistory -Resume
+
+        $tracked = Get-GitOutput $script:HistoryDir @('ls-files')
+        $tracked | Should -Not -Match 'tasks_s2_T02\.java'
+        $tracked | Should -Match 'tasks_s2_T02_retry_1\.java'
+        (Get-Content (Join-Path $script:HistoryDir 'README.md')) | Should -Not -Contain 'tasks-s2-T02'
+        (Get-GitOutput $script:HistoryDir @('status', '--short')) | Should -BeNullOrEmpty
+    }
+
+    It 'keeps the stopped attempt''s export and uses a new session title for the retry' {
+        Stop-HistoryAtTicketTwo
+
+        $null = Invoke-StubHistory -Resume
+
+        Test-Path (Join-Path $script:Lab 'exports\tasks\s2\tasks-s2-T02.json') | Should -BeTrue
+        Test-Path (Join-Path $script:Lab 'exports\tasks\s2\tasks-s2-T02-retry-1.json') | Should -BeTrue
+        ($script:Launches | Where-Object { $_.Prompt -match 'UNIQUE-TWO' }).Title | Should -Be 'tasks-s2-T02-retry-1'
+        @($script:Launches | Where-Object { $_.Title -eq 'tasks-s2-T02-retry-1' -and $_.ContinueSessionId }).Count | Should -Be 1
+    }
+
+    It 'records the ticket id as a git trailer and keeps the per-ticket log complete' {
+        Stop-HistoryAtTicketTwo
+        $null = Invoke-StubHistory -Resume
+
+        (Get-GitOutput $script:HistoryDir @('log', '-1', '--format=%(trailers:key=Ticket,valueonly)')).Trim() | Should -Be 'T03'
+        $log = @(Get-Content (Join-Path $script:Lab 'tasks\history-tickets.json') -Raw | ConvertFrom-Json)
+        ($log.Ticket -join ',') | Should -Be 'T01,T02,T03'
+        $log[1].Persona | Should -Be 'Rushed'
+    }
+
+    It 'maps commits without a trailer by order' {
+        $null = & git clone -q (Join-Path $script:Lab 'tasks\seed') $script:HistoryDir
+        foreach ($name in 'One', 'Two') {
+            Set-Content (Join-Path $script:HistoryDir "src\main\java\$name.java") "class $name {}"
+            & git -C $script:HistoryDir @script:GitIdentity add -A
+            & git -C $script:HistoryDir @script:GitIdentity commit -q -m "Add $name"
+        }
+
+        $null = Invoke-StubHistory -Resume
+
+        $ticketLaunches = @($script:Launches | Where-Object { -not $_.ContinueSessionId })
+        $ticketLaunches.Count | Should -Be 1
+        $ticketLaunches[0].Prompt | Should -Match 'UNIQUE-THREE'
+        $ticketLaunches[0].Prompt | Should -Match 'New hire'
+    }
+
+    It 'refuses a history whose trailers do not match the commit order' {
+        $null = & git clone -q (Join-Path $script:Lab 'tasks\seed') $script:HistoryDir
+        Set-Content (Join-Path $script:HistoryDir 'src\main\java\One.java') 'class One {}'
+        & git -C $script:HistoryDir @script:GitIdentity add -A
+        & git -C $script:HistoryDir @script:GitIdentity commit -q -m 'Add One' -m 'Ticket: T02'
+
+        { Invoke-StubHistory -Resume } | Should -Throw '*T02*'
+
+        $script:Launches.Count | Should -Be 0
+    }
+
+    It 'only writes the report when every ticket is committed' {
+        $null = Invoke-StubHistory
+        Remove-Item (Join-Path $script:Lab 'tasks\history-report.json')
+        $script:Launches.Clear()
+
+        $null = Invoke-StubHistory -Resume
+
+        $script:Launches.Count | Should -Be 0
+        (Get-Content (Join-Path $script:Lab 'tasks\history-report.json') -Raw | ConvertFrom-Json).Commits | Should -Be 3
+    }
+
+    It 'starts from scratch when -Resume is given but no history exists' {
+        $null = Invoke-StubHistory -Resume
+
+        (Get-GitOutput $script:HistoryDir @('rev-list', '--count', 'seed..HEAD')) | Should -Be '3'
+    }
+
+    It 'still refuses an existing history without -Resume' {
+        Stop-HistoryAtTicketTwo
+
+        { Invoke-StubHistory } | Should -Throw '*not empty*'
+    }
+}
 Describe 'Get-HistoryReport' {
     BeforeEach { $script:Lab = New-LabRoot; $script:BuildRuns = 0 }
     AfterEach { Remove-Item $script:Lab -Recurse -Force -ErrorAction SilentlyContinue }

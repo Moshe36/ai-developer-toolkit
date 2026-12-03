@@ -348,22 +348,35 @@ function Get-CommitMessage {
 }
 
 function Save-HistoryCommit {
-    param([Parameter(Mandatory)][string]$HistoryDir, [Parameter(Mandatory)][string]$Message)
+    param([Parameter(Mandatory)][string]$HistoryDir, [Parameter(Mandatory)][string]$Message, [Parameter(Mandatory)][string]$TicketId)
 
     $identity = $script:GitIdentity
     & git -C $HistoryDir @identity add -A
     & git -C $HistoryDir @identity diff --cached --quiet
     if ($LASTEXITCODE -eq 0) { throw 'nothing to commit: the developer session changed no file' }
-    & git -C $HistoryDir @identity commit -q -m $Message
+    & git -C $HistoryDir @identity commit -q -m $Message -m "Ticket: $TicketId"
     if ($LASTEXITCODE -ne 0) { throw "git commit failed in $HistoryDir" }
     (& git -C $HistoryDir rev-parse --short HEAD) -join ''
+}
+
+# A retry after a stopped history gets its own session title, so the stopped attempt's export (audit evidence and cost) is kept.
+function Get-FreshSessionTitle {
+    param([Parameter(Mandatory)][string]$ExportDir, [Parameter(Mandatory)][string]$BaseTitle)
+
+    $title = $BaseTitle
+    $attempt = 0
+    while (Test-Path -LiteralPath (Join-Path $ExportDir "$title.json")) {
+        $attempt++
+        $title = "$BaseTitle-retry-$attempt"
+    }
+    $title
 }
 
 function Invoke-TicketSession {
     param([Parameter(Mandatory)]$Ticket, [Parameter(Mandatory)]$Persona, [Parameter(Mandatory)][hashtable]$Context)
 
     $ticketId = 'T{0:D2}' -f $Ticket.Number
-    $title = "$($Context.Domain)-s2-$ticketId"
+    $title = Get-FreshSessionTitle -ExportDir $Context.ExportDir -BaseTitle "$($Context.Domain)-s2-$ticketId"
     $sessionArguments = @{ Launcher = $Context.Launcher; BudgetDir = $Context.BudgetDir }
     $launchBase = @{ WorkDir = $Context.HistoryDir; Title = $title; ExportDir = $Context.ExportDir }
 
@@ -389,7 +402,7 @@ function Invoke-TicketSession {
     # The export now holds the whole session (work, fix rounds and the commit-message turn), so one audit covers all of it.
     Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $Context.HistoryDir
     $message = Get-CommitMessage -SessionAnswer (Get-LastAssistantText -ExportPath $session.ExportPath) -FallbackTitle $Ticket.Title
-    $commit = Save-HistoryCommit -HistoryDir $Context.HistoryDir -Message $message
+    $commit = Save-HistoryCommit -HistoryDir $Context.HistoryDir -Message $message -TicketId $ticketId
 
     [pscustomobject]@{
         Ticket    = $ticketId
@@ -449,13 +462,49 @@ function Save-JsonFile {
     ConvertTo-Json -InputObject $Value -Depth 5 | Set-Content -LiteralPath $Path -Encoding UTF8
 }
 
+# Number of tickets already committed on top of the seed. Commits are mapped to tickets by order; a `Ticket: Tnn`
+# trailer, when present, must agree with that order.
+function Get-CommittedTicketCount {
+    param([Parameter(Mandatory)][string]$Repo)
+
+    & git -C $Repo rev-parse --verify -q "refs/tags/$($script:SeedTag)" *> $null
+    if ($LASTEXITCODE -ne 0) { throw "History repo $Repo has no '$($script:SeedTag)' tag" }
+    $commits = @(& git -C $Repo rev-list --reverse "$($script:SeedTag)..HEAD")
+    for ($index = 0; $index -lt $commits.Count; $index++) {
+        $expectedId = 'T{0:D2}' -f ($index + 1)
+        $labelledId = ((& git -C $Repo show -s '--format=%(trailers:key=Ticket,valueonly)' $commits[$index]) -join '').Trim()
+        if ($labelledId -and $labelledId -ne $expectedId) {
+            throw "History commit number $($index + 1) is labelled $labelledId but should be $expectedId"
+        }
+    }
+    $commits.Count
+}
+
+# Drops everything the stopped ticket left behind (edits, new files, build output and the agent temp folder).
+function Reset-HistoryToLastCommit {
+    param([Parameter(Mandatory)][string]$Repo)
+
+    & git -C $Repo reset -q --hard HEAD
+    if ($LASTEXITCODE -ne 0) { throw "git reset failed in $Repo" }
+    & git -C $Repo clean -q -fdx
+    if ($LASTEXITCODE -ne 0) { throw "git clean failed in $Repo" }
+}
+
+function Read-CommittedTicketLog {
+    param([string]$Path, [int]$CommittedCount)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    @(Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json | Where-Object { [int]($_.Ticket -replace '\D') -le $CommittedCount })
+}
+
 function Invoke-HistoryStage {
     param(
         [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
         [string]$LabRoot = $script:DefaultLabRoot,
         [Alias('Launcher')][scriptblock]$LauncherScript = ${function:Invoke-CleanRun},
         [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild},
-        [scriptblock]$CpdCounter = ${function:Get-CpdBlockCount}
+        [scriptblock]$CpdCounter = ${function:Get-CpdBlockCount},
+        [switch]$Resume
     )
 
     $domainRoot = Join-Path $LabRoot $Domain
@@ -469,21 +518,33 @@ function Invoke-HistoryStage {
     if ($tickets.Count -eq 0) { throw "No tickets found in $ticketsFile (run the roadmap stage first)" }
     $personas = Get-Personas
 
-    Assert-FolderIsFree -Path $historyDir
-    New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
-    & git clone -q --no-hardlinks $seedDir $historyDir
-    if ($LASTEXITCODE -ne 0) { throw "git clone of $seedDir failed" }
+    $ticketLogFile = Join-Path $domainRoot 'history-tickets.json'
+    $committedCount = 0
+    $ticketLog = [System.Collections.Generic.List[object]]::new()
+    $isResuming = $Resume -and (Test-Path -LiteralPath (Join-Path $historyDir '.git'))
+    if ($isResuming) {
+        $committedCount = Get-CommittedTicketCount -Repo $historyDir
+        if ($committedCount -gt $tickets.Count) { throw "History has $committedCount commits but the roadmap has only $($tickets.Count) tickets" }
+        Reset-HistoryToLastCommit -Repo $historyDir
+        $ticketLog.AddRange([object[]]@(Read-CommittedTicketLog -Path $ticketLogFile -CommittedCount $committedCount))
+        New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
+        Write-Host "$Domain history: resuming after $committedCount committed ticket(s)"
+    }
+    else {
+        Assert-FolderIsFree -Path $historyDir
+        New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
+        & git clone -q --no-hardlinks $seedDir $historyDir
+        if ($LASTEXITCODE -ne 0) { throw "git clone of $seedDir failed" }
+    }
     New-RunTempDirectory -WorkDir $historyDir | Out-Null
 
     $context = @{
         Domain = $Domain; HistoryDir = $historyDir; PromptDir = $promptDir; BudgetDir = $budgetDir
         ExportDir = Join-Path $budgetDir "$Domain\s2"; Launcher = $LauncherScript; BuildRunner = $BuildRunner
     }
-    $ticketLog = [System.Collections.Generic.List[object]]::new()
-    $ticketLogFile = Join-Path $domainRoot 'history-tickets.json'
 
     $null = Invoke-WithEnvironment (Get-MavenTrustEnvironment) {
-        for ($index = 0; $index -lt $tickets.Count; $index++) {
+        for ($index = $committedCount; $index -lt $tickets.Count; $index++) {
             $ticket = $tickets[$index]
             $ticketId = 'T{0:D2}' -f $ticket.Number
             try {
@@ -497,8 +558,11 @@ function Invoke-HistoryStage {
             Write-Host "$Domain $($entry.Ticket) [$($entry.Persona)]: $($entry.FixRounds) fix round(s), `$$($entry.Cost), $($entry.Minutes) min, $($entry.Commit) $($entry.Message)"
         }
 
-        & git -C $historyDir tag $script:StartTag
-        if ($LASTEXITCODE -ne 0) { throw "git tag $($script:StartTag) failed in $historyDir" }
+        & git -C $historyDir rev-parse --verify -q "refs/tags/$($script:StartTag)" *> $null
+        if ($LASTEXITCODE -ne 0) {
+            & git -C $historyDir tag $script:StartTag
+            if ($LASTEXITCODE -ne 0) { throw "git tag $($script:StartTag) failed in $historyDir" }
+        }
         $report = Get-HistoryReport -Repo $historyDir -BuildRunner $BuildRunner -CpdCounter $CpdCounter
         Save-JsonFile -Path (Join-Path $domainRoot 'history-report.json') -Value $report
         Write-Host "$Domain history: $($report.Commits) commits, $($report.MainClasses) main classes, $($report.Tests) tests (pass: $($report.TestsPass)), $($report.CpdBlocks) CPD blocks"
