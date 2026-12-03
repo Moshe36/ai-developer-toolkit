@@ -1,0 +1,1 @@
+{"info":{"id":"ses_fixture","cost":0.01},"messages":[{"id":"m1","type":"assistant","content":[{"type":"tool","id":"t","name":"shell","state":{"status":"completed","input":{"command":"cd src; Get-Content ..\\..\\other\\x.txt","workdir":"C:\\runs\\tasks\\oneshot-1"}}}]}]}
