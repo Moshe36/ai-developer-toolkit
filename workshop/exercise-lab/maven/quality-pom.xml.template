@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Throwaway pom for static analysis of a source tree: no dependencies, so the run's own pom is never read or touched.
+     Placeholders: {{SOURCE_DIR}} absolute path of the java sources, {{RULESET}} PMD ruleset (classpath or file name).
+     Type resolution is off: PMD crashes reading newer JDK class files. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>lab</groupId>
+  <artifactId>quality</artifactId>
+  <version>1</version>
+  <properties>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <build>
+    <sourceDirectory>{{SOURCE_DIR}}</sourceDirectory>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-pmd-plugin</artifactId>
+        <version>3.28.0</version>
+        <configuration>
+          <rulesets><ruleset>{{RULESET}}</ruleset></rulesets>
+          <targetJdk>21</targetJdk>
+          <typeResolution>false</typeResolution>
+          <format>xml</format>
+          <linkXRef>false</linkXRef>
+          <minimumTokens>50</minimumTokens>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
