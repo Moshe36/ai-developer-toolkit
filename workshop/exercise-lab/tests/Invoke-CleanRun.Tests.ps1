@@ -104,4 +104,29 @@ Describe 'Clean run environment' {
         Invoke-WithEnvironment @{ XDG_CONFIG_HOME = 'X:\somewhere' } { $env:XDG_CONFIG_HOME } | Should -Be 'X:\somewhere'
         $env:XDG_CONFIG_HOME | Should -Be $before
     }
-}
+
+    It 'points TEMP and TMP into the WorkDir .tmp folder' {
+        $environment = Get-CleanRunEnvironment -ConfigHome 'X:\config' -WorkDir 'X:\runs\tasks\oneshot-1'
+        $environment.TEMP | Should -Be 'X:\runs\tasks\oneshot-1\.tmp'
+        $environment.TMP | Should -Be 'X:\runs\tasks\oneshot-1\.tmp'
+    }
+
+    It 'creates the run temp directory and excludes it from git exactly once' {
+        $workDir = Join-Path (New-Workspace) 'work'
+        git -C $workDir init -q
+
+        New-RunTempDirectory -WorkDir $workDir | Should -Be (Join-Path $workDir '.tmp')
+        New-RunTempDirectory -WorkDir $workDir | Out-Null
+
+        Test-Path (Join-Path $workDir '.tmp') | Should -BeTrue
+        $excludeLines = @(Get-Content (Join-Path $workDir '.git\info\exclude') | Where-Object { $_ -eq '.tmp/' })
+        $excludeLines.Count | Should -Be 1
+        Set-Content (Join-Path $workDir '.tmp\scratch.txt') 'x'
+        git -C $workDir status --short | Should -BeNullOrEmpty
+    }
+
+    It 'creates the run temp directory in a folder that is not a git repo' {
+        $workDir = Join-Path (New-Workspace) 'work'
+        New-RunTempDirectory -WorkDir $workDir | Should -Be (Join-Path $workDir '.tmp')
+        Test-Path (Join-Path $workDir '.tmp') | Should -BeTrue
+    }}

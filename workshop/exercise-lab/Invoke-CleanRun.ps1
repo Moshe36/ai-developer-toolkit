@@ -8,21 +8,57 @@
 #   OPENCODE_DISABLE_CLAUDE_CODE=1        no ~/.claude/CLAUDE.md and no ~/.claude/skills.
 #   OPENCODE_DISABLE_PROJECT_CONFIG=1     no opencode.json / .opencode found in the run folder or its ancestors.
 #   OPENCODE_DISABLE_AUTOUPDATE=1         no update prompts or network chatter.
+#   TEMP / TMP = <WorkDir>\.tmp           the session's temp files stay inside its own folder, so the isolation audit
+#                                         can reject every access to the real %TEMP%.
 # The data dir is left alone on purpose: auth.json (github-copilot login) and the session database live there.
 
 $script:CleanConfigFile = Join-Path $PSScriptRoot 'clean-config\opencode.json'
 $script:RunModel = 'github-copilot/claude-sonnet-5.5#medium'
 
 function Get-CleanRunEnvironment {
-    param([Parameter(Mandatory)][string]$ConfigHome)
+    param(
+        [Parameter(Mandatory)][string]$ConfigHome,
+        [string]$WorkDir
+    )
 
-    @{
+    $environment = @{
         XDG_CONFIG_HOME                 = $ConfigHome
         OPENCODE_CONFIG                 = $script:CleanConfigFile
         OPENCODE_DISABLE_CLAUDE_CODE    = '1'
         OPENCODE_DISABLE_PROJECT_CONFIG = '1'
         OPENCODE_DISABLE_AUTOUPDATE     = '1'
     }
+    if ($WorkDir) {
+        $runTempDirectory = [IO.Path]::Combine($WorkDir, '.tmp')
+        $environment.TEMP = $runTempDirectory
+        $environment.TMP = $runTempDirectory
+    }
+    $environment
+}
+
+function Get-GitExcludeFile {
+    param([string]$WorkDir)
+    if (-not (Test-Path -LiteralPath (Join-Path $WorkDir '.git'))) { return $null }
+    $relative = & git -C $WorkDir rev-parse --git-path info/exclude 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $relative) { return $null }
+    [IO.Path]::GetFullPath($relative, $WorkDir)
+}
+
+function New-RunTempDirectory {
+    param([Parameter(Mandatory)][string]$WorkDir)
+
+    $runTempDirectory = Join-Path $WorkDir '.tmp'
+    New-Item -ItemType Directory -Path $runTempDirectory -Force | Out-Null
+
+    $excludeFile = Get-GitExcludeFile $WorkDir
+    if ($excludeFile) {
+        $alreadyExcluded = (Test-Path -LiteralPath $excludeFile) -and (@(Get-Content -LiteralPath $excludeFile) -contains '.tmp/')
+        if (-not $alreadyExcluded) {
+            New-Item -ItemType Directory -Path (Split-Path $excludeFile) -Force | Out-Null
+            Add-Content -LiteralPath $excludeFile -Value '.tmp/'
+        }
+    }
+    $runTempDirectory
 }
 
 function Invoke-WithEnvironment {
@@ -80,10 +116,11 @@ function Invoke-CleanRun {
     $runArguments = @('run', '--standalone', '--model', $script:RunModel, '--auto', '--format', 'json')
     $runArguments += if ($ContinueSessionId) { @('--session', $ContinueSessionId) } else { @('--title', $Title) }
 
+    New-RunTempDirectory -WorkDir $workDirPath | Out-Null
     $configHome = New-EmptyConfigHome
     $stderrFile = Join-Path $configHome 'stderr.txt'
     try {
-        Invoke-WithEnvironment (Get-CleanRunEnvironment -ConfigHome $configHome) {
+        Invoke-WithEnvironment (Get-CleanRunEnvironment -ConfigHome $configHome -WorkDir $workDirPath) {
             Push-Location $workDirPath
             try {
                 # The prompt goes through stdin: as an argument OpenCode wraps it in literal quotes and
