@@ -40,6 +40,8 @@ $script:SolutionEstimateUsd = 1.50
 $script:MinChecks = 15
 $script:MaxChecks = 25
 $script:MaxBlindReruns = 1
+$script:MaxTicketRules = 8
+$script:HttpRoutePattern = '\b(GET|POST|PUT|PATCH|DELETE)[ \t]+(/[^\s`''"|),;]*)'
 $script:CheckFileName = 'HiddenChecksTest.java'
 $script:RevealFileName = 'REVEAL.md'
 $script:RoadmapTicketCount = 12
@@ -64,14 +66,28 @@ $script:SeedDomains = @{
     }
 }
 
+# Fills `{{NAME}}` placeholders in one pass. Inserted text is taken literally: it is never re-scanned for placeholders
+# and never goes through string expansion or regex-replacement syntax (`$1`, `$&`, backticks, `$(...)` stay as they are).
+function Expand-PromptTemplate {
+    param([Parameter(Mandatory)][string]$Template, [Parameter(Mandatory)][hashtable]$Values)
+
+    $insertValue = {
+        param($match)
+        $name = $match.Groups[1].Value
+        if ($Values.ContainsKey($name)) { [string]$Values[$name] } else { $match.Value }
+    }.GetNewClosure()
+    [regex]::Replace($Template, '\{\{([A-Z_]+)\}\}', $insertValue)
+}
+
 function Get-SeedPrompt {
     param([Parameter(Mandatory)][string]$Domain)
 
     $domainInfo = $script:SeedDomains[$Domain]
     if (-not $domainInfo) { throw "Unknown domain '$Domain'" }
-    [IO.File]::ReadAllText($script:SeedPromptTemplate).
-        Replace('{{DOMAIN_DESCRIPTION}}', $domainInfo.Description).
-        Replace('{{DOMAIN}}', $domainInfo.Name)
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:SeedPromptTemplate)) -Values @{
+        DOMAIN_DESCRIPTION = $domainInfo.Description
+        DOMAIN             = $domainInfo.Name
+    }
 }
 
 function Get-MainClassCount {
@@ -235,12 +251,13 @@ function Get-RoadmapPrompt {
         [int]$TicketCount = $script:RoadmapTicketCount
     )
 
-    [IO.File]::ReadAllText($script:RoadmapPromptTemplate).
-        Replace('{{README}}', $ReadmeText.TrimEnd()).
-        Replace('{{API_DOC}}', $ApiDocText.TrimEnd()).
-        Replace('{{TICKET_COUNT}}', "$TicketCount").
-        Replace('{{FIRST_NUMBER}}', ('{0:D2}' -f $FirstNumber)).
-        Replace('{{LAST_NUMBER}}', ('{0:D2}' -f ($FirstNumber + $TicketCount - 1)))
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:RoadmapPromptTemplate)) -Values @{
+        README       = $ReadmeText.TrimEnd()
+        API_DOC      = $ApiDocText.TrimEnd()
+        TICKET_COUNT = "$TicketCount"
+        FIRST_NUMBER = ('{0:D2}' -f $FirstNumber)
+        LAST_NUMBER  = ('{0:D2}' -f ($FirstNumber + $TicketCount - 1))
+    }
 }
 
 function Read-SeedDocs {
@@ -389,9 +406,7 @@ function Get-DeveloperPrompt {
     param([Parameter(Mandatory)]$Persona, [Parameter(Mandatory)]$Ticket)
 
     $ticketText = "# $($Ticket.Title)`n`n$($Ticket.Body)"
-    [IO.File]::ReadAllText($script:DeveloperPromptTemplate).
-        Replace('{{PERSONA}}', $Persona.text).
-        Replace('{{TICKET}}', $ticketText)
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:DeveloperPromptTemplate)) -Values @{ PERSONA = $Persona.text; TICKET = $ticketText }
 }
 
 # Text of the session's final turn only: assistant messages after the last user message.
@@ -701,26 +716,66 @@ function New-StartClone {
 function Get-TicketPrompt {
     param([Parameter(Mandatory)][string]$ReadmeText, [Parameter(Mandatory)][string]$ApiDocText)
 
-    [IO.File]::ReadAllText($script:TicketPromptTemplate).
-        Replace('{{README}}', $ReadmeText.TrimEnd()).
-        Replace('{{API_DOC}}', $ApiDocText.TrimEnd())
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:TicketPromptTemplate)) -Values @{
+        README  = $ReadmeText.TrimEnd()
+        API_DOC = $ApiDocText.TrimEnd()
+    }
+}
+
+# Markdown text under a `## <heading>` line, up to the next heading; $null when the heading is missing.
+function Get-MarkdownSection {
+    param([Parameter(Mandatory)][string]$Text, [Parameter(Mandatory)][string]$HeadingPattern)
+
+    $heading = [regex]::Match($Text, "(?im)^##[ \t]+$HeadingPattern.*$")
+    if (-not $heading.Success) { return $null }
+    $rest = $Text.Substring($heading.Index + $heading.Length)
+    $nextHeading = [regex]::Match($rest, '(?m)^#{1,2}[ \t]')
+    if ($nextHeading.Success) { $rest.Substring(0, $nextHeading.Index) } else { $rest }
 }
 
 function Get-TicketProblem {
     param([Parameter(Mandatory)][string]$Path)
 
-    if (-not (Test-Path -LiteralPath $Path)) { return 'ticket.md does not exist in the current folder' }
-    $firstLine = @([IO.File]::ReadAllText($Path) -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)[0]
-    if (-not $firstLine) { return 'ticket.md is empty' }
-    if ($firstLine -notmatch '^# \S') { return "the first line of ticket.md must be a heading of exactly the form '# Short title'" }
+    if (-not (Test-Path -LiteralPath $Path)) { return @('ticket.md does not exist in the current folder') }
+    $text = [IO.File]::ReadAllText($Path)
+    $problems = [Collections.Generic.List[string]]::new()
+
+    $firstLine = @($text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)[0]
+    if (-not $firstLine) { return @('ticket.md is empty') }
+    if ($firstLine -notmatch '^# \S') { $problems.Add("the first line must be a heading of exactly the form '# Short title'") }
+
+    $rules = Get-MarkdownSection -Text $text -HeadingPattern 'Business rules'
+    if ($null -eq $rules) {
+        $problems.Add("there is no '## Business rules' section")
+    }
+    else {
+        $ruleCount = @([regex]::Matches($rules, '(?m)^[-*][ \t]+\S')).Count
+        if ($ruleCount -eq 0) { $problems.Add("the '## Business rules' section has no bullet") }
+        if ($ruleCount -gt $script:MaxTicketRules) { $problems.Add("the ticket has $ruleCount business rules; at most $($script:MaxTicketRules) are allowed, so choose a smaller feature") }
+    }
+
+    $apiNotes = Get-MarkdownSection -Text $text -HeadingPattern 'API notes'
+    if ($null -eq $apiNotes) {
+        $problems.Add("there is no '## API notes (agreed with frontend)' section")
+    }
+    elseif (-not (Test-ApiNotesAreComplete -ApiNotes $apiNotes)) {
+        $problems.Add("the API notes name no new operation as 'METHOD /path' and do not say 'No new endpoints.'")
+    }
+    $problems.ToArray()
+}
+
+function Test-ApiNotesAreComplete {
+    param([Parameter(Mandatory)][string]$ApiNotes)
+
+    @(Get-RoutesInText -Text $ApiNotes).Count -gt 0 -or $ApiNotes -match '(?i)\bno new (endpoint|operation)s?\b'
 }
 
 function Write-TicketFixPrompt {
-    param([string]$Path, [string]$Problem)
+    param([string]$Path, [string[]]$Problems)
 
-    Write-PromptFile -Path $Path -Text "The file ticket.md is not valid: $Problem. Fix it. Its first line is the heading '# Short title', followed by the goal and the business rules. Do not ask questions; nobody will answer."
+    $list = ($Problems | ForEach-Object { "- $_" }) -join "`n"
+    Write-PromptFile -Path $Path -Text "The file ticket.md needs changes:`n`n$list`n`nFix it. Its form is the heading '# Short title', one or two sentences of goal, a '## Business rules' section with at most $($script:MaxTicketRules) bullets, and a '## API notes (agreed with frontend)' section that names each brand-new operation once as '- METHOD /path: what the client sends and gets back', or holds the single line 'No new endpoints.'. Do not ask questions; nobody will answer."
 }
-
 function Invoke-ExerciseTicketStage {
     param(
         [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
@@ -748,11 +803,11 @@ function Invoke-ExerciseTicketStage {
 
     $agentTicketFile = Join-Path $workDir 'ticket.md'
     $fixRound = 0
-    while ($problem = Get-TicketProblem -Path $agentTicketFile) {
-        if ($fixRound -ge $script:MaxFixRounds) { throw "Ticket still invalid after $($script:MaxFixRounds) correction rounds: $problem" }
+    while (($problems = @(Get-TicketProblem -Path $agentTicketFile)).Count -gt 0) {
+        if ($fixRound -ge $script:MaxFixRounds) { throw "Ticket still invalid after $($script:MaxFixRounds) correction rounds: $($problems -join '; ')" }
         $fixRound++
         $fixPromptFile = Join-Path $promptDir "$title-fix-$fixRound.md"
-        Write-TicketFixPrompt -Path $fixPromptFile -Problem $problem
+        Write-TicketFixPrompt -Path $fixPromptFile -Problems $problems
         $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:TicketEstimateUsd `
             -LaunchArguments @{ WorkDir = $workDir; PromptFile = $fixPromptFile; Title = $title; ExportDir = $exportDir; ContinueSessionId = $session.SessionId }
     }
@@ -770,13 +825,13 @@ function Invoke-ExerciseTicketStage {
 function Get-CheckAuthorPrompt {
     param([Parameter(Mandatory)][string]$TicketText)
 
-    [IO.File]::ReadAllText($script:CheckAuthorPromptTemplate).Replace('{{TICKET}}', $TicketText.TrimEnd())
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:CheckAuthorPromptTemplate)) -Values @{ TICKET = $TicketText.TrimEnd() }
 }
 
 function Get-SolutionPrompt {
     param([Parameter(Mandatory)][string]$TicketText)
 
-    [IO.File]::ReadAllText($script:SolutionPromptTemplate).Replace('{{TICKET}}', $TicketText.TrimEnd())
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:SolutionPromptTemplate)) -Values @{ TICKET = $TicketText.TrimEnd() }
 }
 
 function Read-ExerciseTicket {
@@ -912,9 +967,87 @@ function Get-UnexpectedChanges {
     @($statusLines | ForEach-Object { $_.Substring(3).Trim('"') } | Where-Object { -not (Test-IsCheckAuthorFile $_) })
 }
 
-function Get-CheckStructureProblem {
-    param([Parameter(Mandatory)][string]$CloneDir)
+# "GET /tasks/{id}/labels" key of a route: upper-case method, no query string, ids and `{name}` placeholders as `{}`.
+function ConvertTo-RouteKey {
+    param([Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Path)
 
+    $segments = foreach ($segment in (($Path -split '[?#]')[0].TrimEnd('.', ':') -split '/' | Where-Object { $_ })) {
+        if ($segment -match '^\{[^}]*\}$' -or $segment -match '^\d+$') { '{}' } else { $segment.ToLowerInvariant() }
+    }
+    "$($Method.ToUpperInvariant()) /$(@($segments) -join '/')"
+}
+
+function Get-RoutesInText {
+    param([string]$Text = '')
+
+    @([regex]::Matches($Text, $script:HttpRoutePattern) | ForEach-Object { ConvertTo-RouteKey -Method $_.Groups[1].Value -Path $_.Groups[2].Value } | Sort-Object -Unique)
+}
+
+# Routes the checks call: the string literal that is the first argument of get/post/put/patch/delete. A call whose
+# argument is not a plain literal (a concatenation, a variable) is counted separately because its route is unknown.
+function Get-CheckSourceRoutes {
+    param([Parameter(Mandatory)][string]$Source)
+
+    $callPattern = '(?<=(?:[(=,{;:?]|\breturn)\s*)(?<verb>get|post|put|patch|delete)\s*\(\s*(?:"(?<path>(?:[^"\\\r\n]|\\.)*)"(?=\s*[,)]))?'
+    $routes = [Collections.Generic.List[string]]::new()
+    $nonLiteralCalls = 0
+    foreach ($call in [regex]::Matches($Source, $callPattern)) {
+        if ($call.Groups['path'].Success) { $routes.Add((ConvertTo-RouteKey -Method $call.Groups['verb'].Value -Path $call.Groups['path'].Value)) }
+        else { $nonLiteralCalls++ }
+    }
+    [pscustomobject]@{ Routes = @($routes | Sort-Object -Unique); NonLiteralCalls = $nonLiteralCalls }
+}
+
+# check id -> routes listed in the "Routes" column of the REVEAL table; $null when the table has no such column.
+function Get-RevealRoutes {
+    param([Parameter(Mandatory)][string]$RevealText)
+
+    $header = @($RevealText -split "`r?`n" | Where-Object { $_ -match '^\s*\|\s*Check\s*\|' } | Select-Object -First 1)
+    if ($header.Count -eq 0) { return $null }
+    $columns = @($header[0].Trim().Trim('|') -split '\|' | ForEach-Object { $_.Trim() })
+    $routesColumn = [array]::IndexOf($columns, 'Routes')
+    if ($routesColumn -lt 0) { return $null }
+    $byCheck = @{}
+    foreach ($line in @($RevealText -split "`r?`n" | Where-Object { $_ -match '^\s*\|\s*[`*]*check_\d{2}\b' })) {
+        $cells = @($line.Trim().Trim('|') -split '\|' | ForEach-Object { $_.Trim() })
+        $checkId = [regex]::Match($cells[0], 'check_\d{2}').Value
+        $byCheck[$checkId] = @(if ($routesColumn -lt $cells.Count) { Get-RoutesInText -Text $cells[$routesColumn] })
+    }
+    $byCheck
+}
+
+function Get-RouteProblem {
+    param([string]$Source, [string]$RevealText, [string]$TicketText, [string]$DocsText)
+
+    $problems = [Collections.Generic.List[string]]::new()
+    $allowed = @(Get-RoutesInText -Text $TicketText) + @(Get-RoutesInText -Text $DocsText)
+    $called = Get-CheckSourceRoutes -Source $Source
+    if ($called.NonLiteralCalls -gt 0) {
+        $problems.Add("$($called.NonLiteralCalls) get/post/put/patch/delete call(s) do not start with a plain string literal route. Write every route as one literal (no concatenation, no helper that takes the path as a parameter).")
+    }
+    $unknown = @($called.Routes | Where-Object { $_ -notin $allowed })
+    if ($unknown.Count -gt 0) {
+        $problems.Add("The checks call routes that are in neither the ticket nor docs/api.md: $($unknown -join '; '). Remove the checks that need them, or test the behaviour only through documented routes.")
+    }
+    if ($Source -match '\bAssumptions\b|\bassume(True|False|That|NotNull)\b|@Disabled\b') {
+        $problems.Add('The checks skip or disable themselves (Assumptions, assume..., @Disabled). Remove the skipping; if a request or response shape is not fixed by the ticket or the docs, do not test it.')
+    }
+
+    $revealRoutes = Get-RevealRoutes -RevealText $RevealText
+    if ($null -eq $revealRoutes) {
+        $problems.Add("The $($script:RevealFileName) table has no 'Routes' column. Its columns are: Check | Real name | Routes | Targets (code path or collision) | Why it is fair.")
+    }
+    else {
+        $withoutRoutes = @($revealRoutes.Keys | Where-Object { $revealRoutes[$_].Count -eq 0 } | Sort-Object)
+        if ($withoutRoutes.Count -gt 0) { $problems.Add("These checks list no route as 'METHOD /path' in the Routes column: $($withoutRoutes -join ', ').") }
+        $unknownInReveal = @($revealRoutes.Values | ForEach-Object { $_ } | Where-Object { $_ -notin $allowed } | Sort-Object -Unique)
+        if ($unknownInReveal.Count -gt 0) { $problems.Add("The Routes column lists routes that are in neither the ticket nor docs/api.md: $($unknownInReveal -join '; ').") }
+    }
+    $problems.ToArray()
+}
+
+function Get-CheckStructureProblem {
+    param([Parameter(Mandatory)][string]$CloneDir, [string]$TicketText = '')
     $sources = @(Find-CheckSources -CloneDir $CloneDir)
     if ($sources.Count -eq 0) { return @("No file named $($script:CheckFileName) exists under src/test/java. Create it there, in the package of the existing tests.") }
     if ($sources.Count -gt 1) { return @("$($script:CheckFileName) exists $($sources.Count) times under src/test/java. Keep exactly one.") }
@@ -954,6 +1087,9 @@ function Get-CheckStructureProblem {
         $reveal = [IO.File]::ReadAllText($revealFile)
         $unlisted = @($ids | Where-Object { $reveal -cnotmatch ('(?m)^\|\s*[`*]*' + $_ + '\b') })
         if ($unlisted.Count -gt 0) { $problems.Add("$($script:RevealFileName) has no table row (first cell = the method name) for: $($unlisted -join ', ').") }
+        $docsFile = Join-Path $CloneDir 'docs\api.md'
+        $docsText = if (Test-Path -LiteralPath $docsFile) { [IO.File]::ReadAllText($docsFile) } else { '' }
+        $problems.AddRange([string[]]@(Get-RouteProblem -Source $source -RevealText $reveal -TicketText $TicketText -DocsText $docsText))
     }
 
     $unexpected = @(Get-UnexpectedChanges -CloneDir $CloneDir)
@@ -1003,9 +1139,9 @@ function Get-CheckRunProblem {
 }
 
 function Get-CheckAuthorProblem {
-    param([Parameter(Mandatory)][string]$CloneDir, [Parameter(Mandatory)][scriptblock]$CheckRunner)
+    param([Parameter(Mandatory)][string]$CloneDir, [Parameter(Mandatory)][scriptblock]$CheckRunner, [string]$TicketText = '')
 
-    $structureProblems = @(Get-CheckStructureProblem -CloneDir $CloneDir)
+    $structureProblems = @(Get-CheckStructureProblem -CloneDir $CloneDir -TicketText $TicketText)
     if ($structureProblems.Count -gt 0) { return $structureProblems }
     @(Get-CheckRunProblem -CloneDir $CloneDir -CheckRunner $CheckRunner)
 }
@@ -1017,6 +1153,28 @@ function Write-CheckFixPrompt {
     Write-PromptFile -Path $Path -Text "The checks need changes:`n`n$list`n`nFix this. Only $($script:CheckFileName) and $($script:RevealFileName) may change. Run mvn -q test -Dtest=HiddenChecksTest again before you finish. Do not ask questions; nobody will answer."
 }
 
+# One author session in its own clone, corrected in the same session for up to MaxFixRounds rounds.
+# Returns the problems that remain (none = valid), the last session and the rounds used.
+function Invoke-CheckAuthorSession {
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Title)
+
+    $promptFile = Join-Path $Context.PromptDir "$Title.md"
+    Write-PromptFile -Path $promptFile -Text (Get-CheckAuthorPrompt -TicketText $Context.TicketText)
+    $session = Invoke-BudgetedLaunch -Launcher $Context.Launcher -BudgetDir $Context.BudgetDir -Estimate $script:CheckAuthorEstimateUsd `
+        -LaunchArguments @{ WorkDir = $Context.CloneDir; PromptFile = $promptFile; Title = $Title; ExportDir = $Context.ExportDir }
+
+    $fixRound = 0
+    while (($problems = @(Get-CheckAuthorProblem -CloneDir $Context.CloneDir -CheckRunner $Context.CheckRunner -TicketText $Context.TicketText)).Count -gt 0) {
+        if ($fixRound -ge $script:MaxFixRounds) { break }
+        $fixRound++
+        $fixPromptFile = Join-Path $Context.PromptDir "$Title-fix-$fixRound.md"
+        Write-CheckFixPrompt -Path $fixPromptFile -Problems $problems
+        $session = Invoke-BudgetedLaunch -Launcher $Context.Launcher -BudgetDir $Context.BudgetDir -Estimate $script:CheckAuthorEstimateUsd `
+            -LaunchArguments @{ WorkDir = $Context.CloneDir; PromptFile = $fixPromptFile; Title = $Title; ExportDir = $Context.ExportDir; ContinueSessionId = $session.SessionId }
+    }
+    [pscustomobject]@{ Problems = @($problems); Session = $session; FixRounds = $fixRound }
+}
+
 function Invoke-CheckStage {
     param(
         [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
@@ -1026,45 +1184,39 @@ function Invoke-CheckStage {
     )
 
     $domainRoot = Join-Path $LabRoot $Domain
-    $historyDir = Join-Path $domainRoot 'history'
-    $cloneDir = Join-Path $domainRoot 'work\s4-check-author'
     $checksDir = Join-Path $domainRoot 'checks'
-    $promptDir = Join-Path $domainRoot 'prompts'
     $budgetDir = Join-Path $LabRoot 'exports'
-    $exportDir = Join-Path $budgetDir "$Domain\s4"
-    $title = Get-FreshSessionTitle -ExportDir $exportDir -BaseTitle "$Domain-s4-checks"
-
-    $ticketText = Read-ExerciseTicket -DomainRoot $domainRoot
+    $context = @{
+        CloneDir = Join-Path $domainRoot 'work\s4-check-author'; PromptDir = Join-Path $domainRoot 'prompts'; BudgetDir = $budgetDir
+        ExportDir = Join-Path $budgetDir "$Domain\s4"; Launcher = $LauncherScript; CheckRunner = $CheckRunner
+        TicketText = Read-ExerciseTicket -DomainRoot $domainRoot
+    }
     Assert-FolderIsFree -Path $checksDir
-    New-StartClone -HistoryDir $historyDir -Destination $cloneDir
-    $promptFile = Join-Path $promptDir "$title.md"
-    Write-PromptFile -Path $promptFile -Text (Get-CheckAuthorPrompt -TicketText $ticketText)
 
     $null = Invoke-WithEnvironment (Get-MavenTrustEnvironment) {
-        $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:CheckAuthorEstimateUsd `
-            -LaunchArguments @{ WorkDir = $cloneDir; PromptFile = $promptFile; Title = $title; ExportDir = $exportDir }
-
-        $fixRound = 0
-        while (($problems = @(Get-CheckAuthorProblem -CloneDir $cloneDir -CheckRunner $CheckRunner)).Count -gt 0) {
-            if ($fixRound -ge $script:MaxFixRounds) {
-                throw "Checks still invalid after $($script:MaxFixRounds) correction rounds:`n$($problems -join "`n")"
+        # A set that stays invalid after its correction rounds is dropped and a fresh author session starts blind (D16).
+        $blindReruns = 0
+        while ($true) {
+            $title = Get-FreshSessionTitle -ExportDir $context.ExportDir -BaseTitle "$Domain-s4-checks"
+            New-StartClone -HistoryDir (Join-Path $domainRoot 'history') -Destination $context.CloneDir
+            $attempt = Invoke-CheckAuthorSession -Context $context -Title $title
+            if ($attempt.Problems.Count -eq 0) { break }
+            if ($blindReruns -ge $script:MaxBlindReruns) {
+                throw "Checks still invalid after $($script:MaxFixRounds) correction rounds and $blindReruns blind rerun(s):`n$($attempt.Problems -join "`n")"
             }
-            $fixRound++
-            $fixPromptFile = Join-Path $promptDir "$title-fix-$fixRound.md"
-            Write-CheckFixPrompt -Path $fixPromptFile -Problems $problems
-            $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:CheckAuthorEstimateUsd `
-                -LaunchArguments @{ WorkDir = $cloneDir; PromptFile = $fixPromptFile; Title = $title; ExportDir = $exportDir; ContinueSessionId = $session.SessionId }
+            $blindReruns++
+            Write-Host "$Domain checks: still invalid after $($script:MaxFixRounds) correction rounds; a fresh author session starts blind"
+            Remove-FolderQuietly -Path $context.CloneDir
         }
 
-        Assert-IsolationAuditPassed -ExportPath $session.ExportPath -AllowedRoot $cloneDir
-        Export-CheckFiles -CloneDir $cloneDir -Destination $checksDir
+        Assert-IsolationAuditPassed -ExportPath $attempt.Session.ExportPath -AllowedRoot $context.CloneDir
+        Export-CheckFiles -CloneDir $context.CloneDir -Destination $checksDir
         $checkCount = @(Get-CheckIds -Source ([IO.File]::ReadAllText((Join-Path $checksDir $script:CheckFileName)))).Count
-        Write-Host "$Domain checks: $checkCount checks, $fixRound correction round(s), session cost `$$($session.Cost), $($session.Minutes) min"
+        Write-Host "$Domain checks: $checkCount checks, $($attempt.FixRounds) correction round(s), $blindReruns blind rerun(s), session cost `$$($attempt.Session.Cost), $($attempt.Session.Minutes) min"
     }
-    Remove-FolderQuietly -Path $cloneDir
+    Remove-FolderQuietly -Path $context.CloneDir
     $checksDir
 }
-
 function Get-FailingChecks {
     param([Parameter(Mandatory)]$Run, [Parameter(Mandatory)][string]$ChecksDir)
 

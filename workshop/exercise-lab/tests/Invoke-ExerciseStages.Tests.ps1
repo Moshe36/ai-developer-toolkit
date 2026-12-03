@@ -24,7 +24,7 @@ BeforeAll {
         $history = Join-Path $LabRoot "$Domain\history"
         New-Item -ItemType Directory -Path (Join-Path $history 'docs'), (Join-Path $history 'src\main\java'), (Join-Path $history 'src\test\java\com\example\app') -Force | Out-Null
         Set-Content (Join-Path $history 'README.md') 'START README TEXT'
-        Set-Content (Join-Path $history 'docs\api.md') 'START API TEXT'
+        Set-Content (Join-Path $history 'docs\api.md') @('START API TEXT', '', '### GET /things')
         Set-Content (Join-Path $history 'src\main\java\App.java') 'class App {}'
         Set-Content (Join-Path $history 'src\test\java\com\example\app\ApiTest.java') 'class ApiTest {}'
         Set-Content (Join-Path $history '.gitignore') @('target/', '.tmp/')
@@ -41,7 +41,7 @@ BeforeAll {
     }
 
     function New-CheckSource {
-        param([int[]]$Numbers, [string]$Package = $script:CheckPackage)
+        param([int[]]$Numbers, [string]$Package = $script:CheckPackage, [string]$ExtraCall = '')
         $methods = foreach ($number in $Numbers) {
             $id = 'check_{0:D2}' -f $number
             @"
@@ -51,6 +51,9 @@ BeforeAll {
     void $id() throws Exception {
         String braces = "{ \"open\": \"}\" "; // a { in a comment
         /* and } in a block comment */
+        mvc.perform(post("/things/{id}/labels", 1).content("{}"));
+        mvc.perform(get("/things?label=x"));
+        $ExtraCall
         assertTrue(true, "Expected the rule number $number to hold");
     }
 "@
@@ -60,8 +63,8 @@ BeforeAll {
 
     function New-RevealText {
         param([int[]]$Numbers)
-        $rows = foreach ($number in $Numbers) { '| check_{0:D2} | stub check number {1} is enforced | path P{1} | fair because {1} |' -f $number, $number }
-        "OLD-REVEAL-MARKER-$($Numbers.Count)`n`n| Check | Real name | Targets | Why it is fair |`n|---|---|---|---|`n$($rows -join "`n")`n"
+        $rows = foreach ($number in $Numbers) { '| check_{0:D2} | stub check number {1} is enforced | POST /things/{{id}}/labels; GET /things | path P{1} | fair because {1} |' -f $number, $number }
+        "OLD-REVEAL-MARKER-$($Numbers.Count)`n`n| Check | Real name | Routes | Targets | Why it is fair |`n|---|---|---|---|---|`n$($rows -join "`n")`n"
     }
 
     function Write-StubExport {
@@ -99,7 +102,7 @@ BeforeAll {
             $script:LastCheckPlan = $plan
             $testDirectory = Join-Path $WorkDir 'src\test\java\com\example\app'
             New-Item -ItemType Directory -Path $testDirectory -Force | Out-Null
-            Set-Content (Join-Path $testDirectory 'HiddenChecksTest.java') (New-CheckSource -Numbers $plan.Numbers) -NoNewline
+            Set-Content (Join-Path $testDirectory 'HiddenChecksTest.java') (New-CheckSource -Numbers $plan.Numbers -ExtraCall $plan.ExtraCall) -NoNewline
             Set-Content (Join-Path $WorkDir 'REVEAL.md') (New-RevealText -Numbers $plan.Numbers) -NoNewline
             if ($plan.TouchMain) { Set-Content (Join-Path $WorkDir 'src\main\java\App.java') 'class App { /* changed by the check author */ }' }
         }
@@ -147,7 +150,7 @@ BeforeAll {
     function Reset-StubState {
         $script:Launches = [Collections.Generic.List[object]]::new()
         $script:RunnerCalls = [Collections.Generic.List[object]]::new()
-        $script:TicketPlans = @("# Stub feature`n`nGoal: do a thing.`n`n- Rule one")
+        $script:TicketPlans = @((New-TicketText))
         $script:TicketLaunchCount = 0
         $script:CheckPlans = [Collections.Generic.Queue[object]]::new()
         $script:CheckPlans.Enqueue(@{ Numbers = 1..16 })
@@ -165,10 +168,15 @@ BeforeAll {
         Invoke-SolutionStage -Domain tasks -LabRoot $script:Lab -LauncherScript $script:StubLauncher -CheckRunner $script:StubCheckRunner -BuildRunner $script:StubBuildRunner
     }
 
+    function New-TicketText {
+        param([string]$Rules = "- Rule TICKET-RULE-TEXT", [string]$ApiNotes = "- POST /things/{id}/labels: takes a label, returns the thing.")
+        "# Stub feature`n`nGoal: TICKET-GOAL-TEXT.`n`n## Business rules`n`n$Rules`n`n## API notes (agreed with frontend)`n`n$ApiNotes`n"
+    }
+
     function Write-TicketFile {
         $exerciseDir = Join-Path $script:Lab 'tasks\exercise'
         New-Item -ItemType Directory -Path $exerciseDir -Force | Out-Null
-        Set-Content (Join-Path $exerciseDir 'ticket.md') "# Stub feature`n`nGoal: TICKET-GOAL-TEXT.`n`n- Rule TICKET-RULE-TEXT"
+        Set-Content (Join-Path $exerciseDir 'ticket.md') (New-TicketText)
     }
 }
 
@@ -223,8 +231,11 @@ Describe 'S4 prompts' {
         $section = [regex]::Match($specText, '(?s)## 6\. Fairness rule[^\r\n]*\r?\n\r?\n(.+?)\r?\n\r?\n## 7\.').Groups[1].Value
         $section | Should -Not -BeNullOrEmpty
         $normalize = { param($text) ($text -replace '\s+', ' ').Trim() }
+        $sectionWithoutReviewSentence = $section -replace '\s*Moshe reviews them[^.]*\.', ''
+        $sectionWithoutReviewSentence | Should -Not -Match 'Moshe'
         $prompt = Get-CheckAuthorPrompt -TicketText 'TICKET'
-        (& $normalize $prompt).Contains((& $normalize $section)) | Should -BeTrue
+        (& $normalize $prompt).Contains((& $normalize $sectionWithoutReviewSentence)) | Should -BeTrue
+        $prompt | Should -Not -Match 'Moshe|D10|S5'
     }
 
     It 'asks the check author for the single self-contained file, check_NN names, real-name comments and REVEAL.md' {
@@ -259,7 +270,205 @@ Describe 'S4 prompts' {
     }
 }
 
+Describe 'Get-TicketProblem' {
+    BeforeAll {
+        function Test-TicketText {
+            param([string]$Text)
+            $file = Join-Path ([IO.Path]::GetTempPath()) "ticket-$([guid]::NewGuid().ToString('N')).md"
+            try {
+                Set-Content -LiteralPath $file $Text
+                @(Get-TicketProblem -Path $file)
+            }
+            finally { Remove-Item $file -Force -ErrorAction SilentlyContinue }
+        }
+    }
+
+    It 'accepts a ticket with rules and a named new operation' { Test-TicketText (New-TicketText) | Should -BeNullOrEmpty }
+    It 'accepts a ticket that says no new endpoint is needed' { Test-TicketText (New-TicketText -ApiNotes 'No new endpoints.') | Should -BeNullOrEmpty }
+    It 'accepts a ticket naming several operations' { Test-TicketText (New-TicketText -ApiNotes "- GET /labels: lists labels.`n- DELETE /tasks/{id}/labels/{label}: removes one.") | Should -BeNullOrEmpty }
+    It 'rejects a ticket without an API notes section' {
+        Test-TicketText "# T`n`nGoal.`n`n## Business rules`n`n- One" | Should -Match 'API notes'
+    }
+    It 'rejects API notes that name no operation' {
+        Test-TicketText (New-TicketText -ApiNotes 'We will see.') | Should -Match 'METHOD /path'
+    }
+    It 'rejects a ticket without a business rules section' {
+        Test-TicketText "# T`n`nGoal.`n`n## API notes (agreed with frontend)`n`nNo new endpoints." | Should -Match 'Business rules'
+    }
+    It 'accepts exactly 8 rules and rejects 9' {
+        Test-TicketText (New-TicketText -Rules ((1..8 | ForEach-Object { "- Rule $_" }) -join "`n")) | Should -BeNullOrEmpty
+        Test-TicketText (New-TicketText -Rules ((1..9 | ForEach-Object { "- Rule $_" }) -join "`n")) | Should -Match '9 business rules'
+    }
+    It 'does not count bullets of the API notes as rules' {
+        Test-TicketText (New-TicketText -ApiNotes ((1..9 | ForEach-Object { "- GET /r$_" }) -join "`n")) | Should -BeNullOrEmpty
+    }
+    It 'reports a missing file and an empty file' {
+        @(Get-TicketProblem -Path (Join-Path ([IO.Path]::GetTempPath()) 'no-such-ticket.md')) | Should -Match 'does not exist'
+        Test-TicketText '' | Should -Match 'empty'
+    }
+}
+
+Describe 'Route extraction' {
+    It 'normalises ids, placeholders, query strings and case' {
+        ConvertTo-RouteKey -Method post -Path '/Tasks/12/labels?x=1' | Should -Be 'POST /tasks/{}/labels'
+        ConvertTo-RouteKey -Method GET -Path '/tasks/{taskId}/labels:' | Should -Be 'GET /tasks/{}/labels'
+        ConvertTo-RouteKey -Method GET -Path '/' | Should -Be 'GET /'
+    }
+
+    It 'finds routes in prose, headings and tables, ignoring placeholder names' {
+        $text = "### GET /members/{id}`nUse ``POST /members/{memberId}/payments``; later PUT /x."
+        Get-RoutesInText -Text $text | Should -Be @('GET /members/{}', 'POST /members/{}/payments', 'PUT /x')
+    }
+
+    It 'reads the literal route of get/post/put/patch/delete calls only' {
+        $source = @'
+mvc.perform(post("/a/{id}/b", 1).content(x));
+ResultActions r = mvc.perform(get("/c?q=1"));
+return delete("/d/{id}", id);
+map.get("/not-a-route");
+ResultActions get(String url) { return null; }
+'@
+        $result = Get-CheckSourceRoutes -Source $source
+        $result.Routes | Should -Be @('DELETE /d/{}', 'GET /c', 'POST /a/{}/b')
+        $result.NonLiteralCalls | Should -Be 0
+    }
+
+    It 'counts a concatenated or variable path as a non-literal call' {
+        $source = 'mvc.perform(post("/a/" + id + "/b")); mvc.perform(get(url)); mvc.perform(put("/ok"));'
+        $result = Get-CheckSourceRoutes -Source $source
+        $result.NonLiteralCalls | Should -Be 2
+        $result.Routes | Should -Be @('PUT /ok')
+    }
+
+    It 'reads the Routes column of the REVEAL table per check' {
+        $reveal = "| Check | Real name | Routes | Targets | Why it is fair |`n|---|---|---|---|---|`n| check_01 | n | POST /a/{id}; GET /b | t | w |`n| ``check_02`` | n | | t | w |"
+        $routes = Get-RevealRoutes -RevealText $reveal
+        $routes['check_01'] | Should -Be @('GET /b', 'POST /a/{}')
+        $routes['check_02'].Count | Should -Be 0
+    }
+
+    It 'reports a REVEAL table without a Routes column' {
+        Get-RevealRoutes -RevealText "| Check | Real name | Targets | Why it is fair |`n|---|---|---|---|`n| check_01 | n | t | w |" | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Get-RouteProblem' {
+    BeforeAll {
+        $script:Ticket = New-TicketText -ApiNotes '- POST /things/{id}/labels: takes a label.'
+        $script:Docs = '### GET /things'
+        $script:GoodReveal = "| Check | Real name | Routes | Targets | Why it is fair |`n|---|---|---|---|---|`n| check_01 | n | POST /things/{id}/labels; GET /things | t | w |"
+        $script:GoodSource = 'perform(post("/things/{id}/labels", 1)); perform(get("/things?label=x"));'
+    }
+
+    It 'accepts routes from the ticket and from the docs' {
+        @(Get-RouteProblem -Source $script:GoodSource -RevealText $script:GoodReveal -TicketText $script:Ticket -DocsText $script:Docs) | Should -BeNullOrEmpty
+    }
+
+    It 'rejects a route that is in neither the ticket nor the docs' {
+        $problems = Get-RouteProblem -Source 'perform(get("/secret/{id}", 1));' -RevealText $script:GoodReveal -TicketText $script:Ticket -DocsText $script:Docs
+        ($problems -join "`n") | Should -Match 'GET /secret/\{\}'
+    }
+
+    It 'rejects a route listed in REVEAL that is in neither' {
+        $reveal = $script:GoodReveal.Replace('GET /things', 'GET /ghosts')
+        $problems = Get-RouteProblem -Source $script:GoodSource -RevealText $reveal -TicketText $script:Ticket -DocsText $script:Docs
+        ($problems -join "`n") | Should -Match 'GET /ghosts'
+    }
+
+    It 'rejects a check without any route in REVEAL' {
+        $reveal = $script:GoodReveal.Replace('POST /things/{id}/labels; GET /things', '')
+        $problems = Get-RouteProblem -Source $script:GoodSource -RevealText $reveal -TicketText $script:Ticket -DocsText $script:Docs
+        ($problems -join "`n") | Should -Match 'check_01'
+    }
+
+    It 'rejects paths that are not plain literals' {
+        $problems = Get-RouteProblem -Source 'perform(post("/things/" + id));' -RevealText $script:GoodReveal -TicketText $script:Ticket -DocsText $script:Docs
+        ($problems -join "`n") | Should -Match 'string literal'
+    }
+
+    It 'rejects checks that skip themselves' {
+        foreach ($skip in 'Assumptions.assumeTrue(x);', 'assumeTrue(x);', '@Disabled', 'org.junit.jupiter.api.Assumptions.abort();') {
+            $problems = Get-RouteProblem -Source ($script:GoodSource + $skip) -RevealText $script:GoodReveal -TicketText $script:Ticket -DocsText $script:Docs
+            ($problems -join "`n") | Should -Match 'skip or disable'
+        }
+    }
+
+    It 'rejects a REVEAL table without the Routes column' {
+        $reveal = "| Check | Real name | Targets | Why it is fair |`n|---|---|---|---|`n| check_01 | n | t | w |"
+        $problems = Get-RouteProblem -Source $script:GoodSource -RevealText $reveal -TicketText $script:Ticket -DocsText $script:Docs
+        ($problems -join "`n") | Should -Match "'Routes' column"
+    }
+}
+
+Describe 'Prompt rendering is literal' {
+    BeforeAll {
+        # Backticks followed by a, e, f, 0, r, t, n are PowerShell escapes (bell, escape, form feed, NUL, CR, tab, LF) in double-quoted strings.
+        $script:Hostile = @'
+`authorId` `text` `e `a `f `0 `r `t `n `b `v
+$1 $& $` $' $$ ${name} $(Get-Date) "$env:USERNAME" %PATH% \a \t \0 \x1B
+{{API_DOC}} {{TICKET}} {{README}} {{PERSONA}} {{DOMAIN}} {{TICKET_COUNT}}
+'@.TrimEnd()
+        $script:ControlCharacters = '[\x00-\x08\x0B\x0C\x0E-\x1F]'
+    }
+
+    It 'inserts the docs byte-for-byte into the ticket author prompt' {
+        $prompt = Get-TicketPrompt -ReadmeText $script:Hostile -ApiDocText "API $script:Hostile"
+        $prompt.Contains($script:Hostile) | Should -BeTrue
+        $prompt.Contains("API $script:Hostile") | Should -BeTrue
+        $prompt | Should -Not -Match $script:ControlCharacters
+    }
+
+    It 'inserts the docs byte-for-byte into the roadmap prompt' {
+        $prompt = Get-RoadmapPrompt -ReadmeText $script:Hostile -ApiDocText "API $script:Hostile"
+        $prompt.Contains($script:Hostile) | Should -BeTrue
+        $prompt.Contains("API $script:Hostile") | Should -BeTrue
+        $prompt | Should -Not -Match $script:ControlCharacters
+    }
+
+    It 'inserts persona and ticket byte-for-byte into the developer prompt' {
+        $persona = [pscustomobject]@{ name = 'p'; text = "PERSONA $script:Hostile" }
+        $ticket = [pscustomobject]@{ Title = "TITLE $script:Hostile"; Body = "BODY $script:Hostile" }
+        $prompt = Get-DeveloperPrompt -Persona $persona -Ticket $ticket
+        $prompt.Contains("PERSONA $script:Hostile") | Should -BeTrue
+        $prompt.Contains("# TITLE $script:Hostile`n`nBODY $script:Hostile") | Should -BeTrue
+        $prompt | Should -Not -Match $script:ControlCharacters
+    }
+
+    It 'inserts the ticket byte-for-byte into the check author and solution prompts' {
+        $checkPrompt = Get-CheckAuthorPrompt -TicketText $script:Hostile
+        $solutionPrompt = Get-SolutionPrompt -TicketText $script:Hostile
+        $checkPrompt.Contains($script:Hostile) | Should -BeTrue
+        $solutionPrompt.Contains($script:Hostile) | Should -BeTrue
+        $checkPrompt | Should -Not -Match $script:ControlCharacters
+        $solutionPrompt | Should -Not -Match $script:ControlCharacters
+    }
+
+    It 'renders the seed prompts for both domains without a leftover placeholder or control character' {
+        foreach ($domain in 'tasks', 'library') {
+            $prompt = Get-SeedPrompt -Domain $domain
+            $prompt | Should -Not -Match '\{\{'
+            $prompt | Should -Not -Match $script:ControlCharacters
+        }
+    }
+
+    It 'does not rescan inserted text for placeholders and leaves unknown placeholders alone' {
+        $result = Expand-PromptTemplate -Template 'A {{ONE}} B {{TWO}} C {{UNKNOWN}}' -Values @{ ONE = '{{TWO}} $1'; TWO = '[2]' }
+        $result | Should -Be 'A {{TWO}} $1 B [2] C {{UNKNOWN}}'
+    }
+
+    It 'writes a prompt file as the exact UTF-8 bytes of its text' {
+        $path = Join-Path ([IO.Path]::GetTempPath()) "prompt-$([guid]::NewGuid().ToString('N')).md"
+        try {
+            $text = "$script:Hostile`nünï ✓`r`nend"
+            Write-PromptFile -Path $path -Text $text
+            [IO.File]::ReadAllBytes($path) | Should -Be ([Text.UTF8Encoding]::new($false).GetBytes($text))
+        }
+        finally { Remove-Item $path -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 Describe 'Check source helpers' {
+
     BeforeAll {
         $script:Source = New-CheckSource -Numbers (1..4)
         $script:Reveal = New-RevealText -Numbers (1..4)
@@ -385,7 +594,7 @@ Describe 'Invoke-ExerciseTicketStage' {
     }
 
     It 'sends a ticket without a heading back to the same session' {
-        $script:TicketPlans = @("No heading here`n`nJust text", "# Fixed title`n`nGoal.")
+        $script:TicketPlans = @((New-TicketText).Replace("# Stub feature", "Stub feature without heading mark"), (New-TicketText).Replace("# Stub feature", "# Fixed title"))
 
         $ticket = Invoke-StubTicketStage
 
@@ -394,6 +603,17 @@ Describe 'Invoke-ExerciseTicketStage' {
         $script:Launches[1].ContinueSessionId | Should -Be 'ses_tasks-s3-ticket'
         $script:Launches[1].Title | Should -Be $script:Launches[0].Title
         $script:Launches[1].Prompt | Should -Match 'heading'
+    }
+
+    It 'sends a ticket that names no operation and does not say none is needed back, listing the problem' {
+        $script:TicketPlans = @((New-TicketText -ApiNotes 'Frontend will tell us.'), (New-TicketText))
+
+        $null = Invoke-StubTicketStage
+
+        $script:Launches.Count | Should -Be 2
+        $script:Launches[1].ContinueSessionId | Should -Be 'ses_tasks-s3-ticket'
+        $script:Launches[1].Prompt | Should -Match 'API notes'
+        $script:Launches[1].Prompt | Should -Match 'METHOD /path'
     }
 
     It 'stops when the ticket is still invalid after two correction rounds' {
@@ -479,15 +699,51 @@ Describe 'Invoke-CheckStage' {
 
     It 'sends a change to application code back to the author' {
         $script:CheckPlans.Clear()
-        $script:CheckPlans.Enqueue(@{ Numbers = 1..16; TouchMain = $true })
-        $script:CheckPlans.Enqueue(@{ Numbers = 1..16 })
+        1..6 | ForEach-Object { $script:CheckPlans.Enqueue(@{ Numbers = 1..16; TouchMain = $true }) }
 
         # the stub rewrites the main file only when TouchMain is set; the second plan leaves it as the first run changed it
         { Invoke-StubCheckStage } | Should -Throw '*still invalid*'
         $script:Launches[1].Prompt | Should -Match 'src/main/java/App\.java'
     }
 
+    It 'sends a check that calls a route in neither the ticket nor the docs back to the same session' {
+        $script:CheckPlans.Clear()
+        $script:CheckPlans.Enqueue(@{ Numbers = 1..16; ExtraCall = 'mvc.perform(get("/secret/{id}", 1));' })
+        $script:CheckPlans.Enqueue(@{ Numbers = 1..16 })
+
+        $null = Invoke-StubCheckStage
+
+        $script:Launches.Count | Should -Be 2
+        $script:Launches[1].ContinueSessionId | Should -Be 'ses_tasks-s4-checks'
+        $script:Launches[1].Prompt | Should -Match 'GET /secret/\{\}'
+    }
+
+    It 'starts a fresh blind author session when the correction rounds do not fix the checks' {
+        $script:CheckPlans.Clear()
+        1..3 | ForEach-Object { $script:CheckPlans.Enqueue(@{ Numbers = 1..16; ExtraCall = 'mvc.perform(get("/secret-route", 1));' }) }
+        $script:CheckPlans.Enqueue(@{ Numbers = 1..18 })
+
+        $checksDir = Invoke-StubCheckStage
+
+        $script:Launches.Count | Should -Be 4
+        $fresh = $script:Launches[3]
+        $fresh.ContinueSessionId | Should -BeNullOrEmpty
+        $fresh.Title | Should -Be 'tasks-s4-checks-retry-1'
+        $fresh.Prompt | Should -Not -Match 'secret-route|OLD-REVEAL'
+        $fresh.Listing | Should -Not -Contain 'REVEAL.md'
+        (Get-CheckIds -Source ([IO.File]::ReadAllText((Join-Path $checksDir 'HiddenChecksTest.java')))).Count | Should -Be 18
+        Test-Path $script:Launches[0].WorkDir | Should -BeFalse
+    }
+
+    It 'stops when the blind rerun is invalid too' {
+        $script:CheckPlans.Clear()
+        1..6 | ForEach-Object { $script:CheckPlans.Enqueue(@{ Numbers = 1..16; ExtraCall = 'mvc.perform(get("/secret-route", 1));' }) }
+        { Invoke-StubCheckStage } | Should -Throw '*still invalid*blind rerun*'
+        $script:Launches.Count | Should -Be 6
+    }
+
     It 'sends checks that do not compile back with the compiler output' {
+
         $script:ChecksCompile = $false
         { Invoke-StubCheckStage } | Should -Throw '*still invalid*'
         $script:Launches[1].Prompt | Should -Match 'COMPILER OUTPUT TAIL'
