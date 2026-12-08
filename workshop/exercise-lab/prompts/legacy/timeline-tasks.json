@@ -1,0 +1,344 @@
+[
+  {
+    "unit": "U01",
+    "kind": "ticket",
+    "ticket": "T01",
+    "persona": "Architect",
+    "branch": false,
+    "steps": 2,
+    "area": "filter tasks by status"
+  },
+  {
+    "unit": "U02",
+    "kind": "ticket",
+    "ticket": "T02",
+    "persona": "Framework fan",
+    "branch": true,
+    "steps": 2,
+    "area": "filter tasks by assignee"
+  },
+  {
+    "unit": "U03",
+    "kind": "event",
+    "event": "hotfix",
+    "persona": "Copy-paster under deadline",
+    "branch": false,
+    "steps": 2,
+    "area": "task status filtering"
+  },
+  {
+    "unit": "U04",
+    "kind": "ticket",
+    "ticket": "T03",
+    "persona": "Migrator",
+    "branch": true,
+    "steps": 3,
+    "area": "show unassigned tasks"
+  },
+  {
+    "unit": "U05",
+    "kind": "ticket",
+    "ticket": "T04",
+    "persona": "Architect",
+    "branch": false,
+    "steps": 1,
+    "area": "unassign a task"
+  },
+  {
+    "unit": "U06",
+    "kind": "event",
+    "event": "framework-adoption",
+    "persona": "Framework fan",
+    "branch": false,
+    "steps": 1,
+    "area": "task assignment and unassigning"
+  },
+  {
+    "unit": "U07",
+    "kind": "ticket",
+    "ticket": "T05",
+    "persona": "Copy-paster under deadline",
+    "branch": false,
+    "steps": 3,
+    "area": "edit task title"
+  },
+  {
+    "unit": "U08",
+    "kind": "ticket",
+    "ticket": "T06",
+    "persona": "Migrator",
+    "branch": true,
+    "steps": 4,
+    "area": "task descriptions"
+  },
+  {
+    "unit": "U09",
+    "kind": "event",
+    "event": "architecture-mandate",
+    "persona": "Architect",
+    "branch": true,
+    "steps": 3,
+    "area": "task due dates"
+  },
+  {
+    "unit": "U10",
+    "kind": "ticket",
+    "ticket": "T07",
+    "persona": "Framework fan",
+    "branch": true,
+    "steps": 3,
+    "area": "due dates"
+  },
+  {
+    "unit": "U11",
+    "kind": "ticket",
+    "ticket": "T08",
+    "persona": "Copy-paster under deadline",
+    "branch": false,
+    "steps": 1,
+    "area": "overdue tasks"
+  },
+  {
+    "unit": "U12",
+    "kind": "event",
+    "event": "v2-migration-start",
+    "persona": "Migrator",
+    "branch": false,
+    "steps": 2,
+    "area": "overdue task listing"
+  },
+  {
+    "unit": "U13",
+    "kind": "ticket",
+    "ticket": "T09",
+    "persona": "Architect",
+    "branch": false,
+    "steps": 2,
+    "area": "completion time"
+  },
+  {
+    "unit": "U14",
+    "kind": "ticket",
+    "ticket": "T10",
+    "persona": "Framework fan",
+    "branch": true,
+    "steps": 2,
+    "area": "task counts report"
+  },
+  {
+    "unit": "U15",
+    "kind": "event",
+    "event": "test-rewrite",
+    "persona": "Copy-paster under deadline",
+    "branch": true,
+    "steps": 4,
+    "area": "member workload report"
+  },
+  {
+    "unit": "U16",
+    "kind": "ticket",
+    "ticket": "T11",
+    "persona": "Migrator",
+    "branch": true,
+    "steps": 2,
+    "area": "member workload report"
+  },
+  {
+    "unit": "U17",
+    "kind": "ticket",
+    "ticket": "T12",
+    "persona": "Architect",
+    "branch": false,
+    "steps": 2,
+    "area": "limit work in progress per member"
+  },
+  {
+    "unit": "U18",
+    "kind": "event",
+    "event": "package-reorganisation",
+    "persona": "Framework fan",
+    "branch": false,
+    "steps": 1,
+    "area": "work-in-progress limits per member"
+  },
+  {
+    "unit": "U19",
+    "kind": "ticket",
+    "ticket": "T13",
+    "persona": "Copy-paster under deadline",
+    "branch": false,
+    "steps": 1,
+    "area": "member email change"
+  },
+  {
+    "unit": "U20",
+    "kind": "ticket",
+    "ticket": "T14",
+    "persona": "Migrator",
+    "branch": true,
+    "steps": 4,
+    "area": "member name change"
+  },
+  {
+    "unit": "U21",
+    "kind": "event",
+    "event": "shared-utilities-drive",
+    "persona": "Architect",
+    "branch": true,
+    "steps": 2,
+    "area": "task priority handling"
+  },
+  {
+    "unit": "U22",
+    "kind": "ticket",
+    "ticket": "T15",
+    "persona": "Framework fan",
+    "branch": true,
+    "steps": 4,
+    "area": "get a single member"
+  },
+  {
+    "unit": "U23",
+    "kind": "ticket",
+    "ticket": "T16",
+    "persona": "Copy-paster under deadline",
+    "branch": false,
+    "steps": 1,
+    "area": "task priority"
+  },
+  {
+    "unit": "U24",
+    "kind": "event",
+    "event": "migration-half-rollback",
+    "persona": "Migrator",
+    "branch": false,
+    "steps": 3,
+    "area": "task list ordering"
+  },
+  {
+    "unit": "U25",
+    "kind": "ticket",
+    "ticket": "T17",
+    "persona": "Architect",
+    "branch": false,
+    "steps": 1,
+    "area": "filter tasks by priority"
+  },
+  {
+    "unit": "U26",
+    "kind": "ticket",
+    "ticket": "T18",
+    "persona": "Framework fan",
+    "branch": true,
+    "steps": 1,
+    "area": "task list ordering"
+  },
+  {
+    "unit": "U27",
+    "kind": "event",
+    "event": "hotfix",
+    "persona": "Copy-paster under deadline",
+    "branch": false,
+    "steps": 1,
+    "area": "task search"
+  },
+  {
+    "unit": "U28",
+    "kind": "ticket",
+    "ticket": "T19",
+    "persona": "Migrator",
+    "branch": true,
+    "steps": 2,
+    "area": "task search by text"
+  },
+  {
+    "unit": "U29",
+    "kind": "ticket",
+    "ticket": "T20",
+    "persona": "Architect",
+    "branch": false,
+    "steps": 2,
+    "area": "task comments"
+  },
+  {
+    "unit": "U30",
+    "kind": "event",
+    "event": "framework-adoption",
+    "persona": "Framework fan",
+    "branch": false,
+    "steps": 2,
+    "area": "task comments"
+  },
+  {
+    "unit": "U31",
+    "kind": "ticket",
+    "ticket": "T21",
+    "persona": "Copy-paster under deadline",
+    "branch": false,
+    "steps": 2,
+    "area": "maximum wip limit per member"
+  },
+  {
+    "unit": "U32",
+    "kind": "event",
+    "event": "architecture-mandate",
+    "persona": "Migrator",
+    "branch": false,
+    "steps": 4,
+    "area": "completed tasks report"
+  },
+  {
+    "unit": "U33",
+    "kind": "ticket",
+    "ticket": "T22",
+    "persona": "Architect",
+    "branch": false,
+    "steps": 1,
+    "area": "reopen a done task"
+  },
+  {
+    "unit": "U34",
+    "kind": "event",
+    "event": "shared-utilities-drive",
+    "persona": "Framework fan",
+    "branch": false,
+    "steps": 2,
+    "area": "reopening done tasks"
+  },
+  {
+    "unit": "U35",
+    "kind": "ticket",
+    "ticket": "T23",
+    "persona": "Copy-paster under deadline",
+    "branch": false,
+    "steps": 3,
+    "area": "completed tasks report"
+  },
+  {
+    "unit": "U36",
+    "kind": "event",
+    "event": "hotfix",
+    "persona": "Migrator",
+    "branch": false,
+    "steps": 3,
+    "area": "member email and name changes"
+  },
+  {
+    "unit": "U37",
+    "kind": "ticket",
+    "ticket": "T24",
+    "persona": "Architect",
+    "branch": false,
+    "steps": 1,
+    "area": "overdue report by member"
+  },
+  {
+    "unit": "U38",
+    "kind": "event",
+    "event": "test-rewrite",
+    "persona": "Framework fan",
+    "branch": false,
+    "steps": 1,
+    "area": "overdue report by member"
+  }
+]
