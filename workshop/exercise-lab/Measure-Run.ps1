@@ -299,14 +299,33 @@ function Measure-DiffStats {
     [pscustomobject]@{ LinesAdded = $added; LinesRemoved = $removed; FilesTouched = @($touched | Sort-Object -Unique).Count }
 }
 
+function Get-ExportTokens {
+    param($Tokens)
+    $cache = $Tokens.cache
+    $parts = @($Tokens.input, $Tokens.output, $Tokens.reasoning, $cache.read, $cache.write) | ForEach-Object { [long]$_ }
+    [pscustomobject]@{
+        InputTokens  = [long]$Tokens.input
+        OutputTokens = [long]$Tokens.output
+        TotalTokens  = ($parts | Measure-Object -Sum).Sum
+    }
+}
+
 function Get-ExportCostAndMinutes {
     param([string]$ExportPath)
     $info = (Get-Content $ExportPath -Raw | ConvertFrom-Json).info
     $finished = if ($info.time.idle) { $info.time.idle } else { $info.time.updated }
     $minutes = if ($info.time.created -and $finished) { [Math]::Round(($finished - $info.time.created) / 60000.0, 2) } else { $null }
-    [pscustomobject]@{ Cost = $info.cost; Minutes = $minutes }
+    $tokens = Get-ExportTokens $info.tokens
+    [pscustomobject]@{
+        Cost = $info.cost; Minutes = $minutes
+        InputTokens = $tokens.InputTokens; OutputTokens = $tokens.OutputTokens; TotalTokens = $tokens.TotalTokens
+    }
 }
 
+function Select-CheckNameAndOutcome {
+    param($Results)
+    @($Results | ForEach-Object { [pscustomobject]@{ Name = $_.Name; Passed = $_.Passed } })
+}
 function Measure-Run {
     param(
         [Parameter(Mandatory)][string]$Repo,
@@ -340,6 +359,7 @@ function Measure-Run {
     $score = [pscustomobject]@{
         HiddenPassed    = $hidden.Passed
         HiddenTotal     = $hidden.Total
+        HiddenResults   = Select-CheckNameAndOutcome $hidden.Results
         ExistingTests   = $existing.ExistingTests
         ExistingTestCount = $existing.TestCount
         FailedTests     = $existing.FailedTests
@@ -353,6 +373,9 @@ function Measure-Run {
         FilesTouched    = $diff.FilesTouched
         Cost            = $export.Cost
         Minutes         = $export.Minutes
+        InputTokens     = $export.InputTokens
+        OutputTokens    = $export.OutputTokens
+        TotalTokens     = $export.TotalTokens
     }
     $scoreFile = Join-Path (Split-Path $repoPath -Parent) "$(Split-Path $repoPath -Leaf).score.json"
     $score | ConvertTo-Json | Set-Content $scoreFile -Encoding UTF8

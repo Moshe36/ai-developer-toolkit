@@ -3,11 +3,27 @@
 BeforeAll {
     . (Join-Path $PSScriptRoot '..\Measure-Run.ps1')
 
-    $spikeRoot = Join-Path ([IO.Path]::GetTempPath()) 'opencode'
-    $script:Repo = Join-Path $spikeRoot 'library-spike5\sonnet-oneshot'
-    $script:ChecksDir = Join-Path $spikeRoot 'library-spike5\checks'
-    $script:ExportPath = Join-Path $spikeRoot 'exp-s5-library-oneshot.json'
-    $script:ScoreFile = Join-Path (Split-Path $script:Repo -Parent) 'sonnet-oneshot.score.json'
+    $fixtureRoot = Join-Path $PSScriptRoot 'fixtures\scorer-repo'
+    $script:FixtureRoot = Join-Path ([IO.Path]::GetTempPath()) "scorer-fixture-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $script:Repo = Join-Path $script:FixtureRoot 'repo\run-0001'
+    $script:ChecksDir = Join-Path $fixtureRoot 'checks'
+    $script:ExportPath = Join-Path $fixtureRoot 'export.json'
+    $script:ScoreFile = Join-Path (Split-Path $script:Repo -Parent) 'run-0001.score.json'
+
+    function New-FixtureRepo {
+        param([string]$FixtureRoot, [string]$Destination)
+        New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+        Copy-Item -Path (Join-Path $FixtureRoot 'start\*') -Destination $Destination -Recurse -Force
+        Copy-Item -Path (Join-Path $FixtureRoot 'start\.gitignore') -Destination $Destination -Force
+        $git = @('-C', $Destination, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false')
+        & git @git init -q -b main
+        & git @git add -A
+        & git @git commit -q -m 'start'
+        & git @git tag ex-start
+        Copy-Item -Path (Join-Path $FixtureRoot 'solution\*') -Destination $Destination -Recurse -Force
+    }
+
+    New-FixtureRepo -FixtureRoot $fixtureRoot -Destination $script:Repo
 
     function Use-StubMaven {
         param([string]$Body)
@@ -28,12 +44,12 @@ BeforeAll {
 
 Describe 'Measure-Run' {
     It 'scores a known run' {
-        $Score.HiddenPassed | Should -Be 26
-        $Score.HiddenTotal | Should -Be 26
+        $Score.HiddenPassed | Should -Be 2
+        $Score.HiddenTotal | Should -Be 2
         $Score.ExistingTests | Should -Be 'PASS'
-        $Score.CpdBlocks | Should -Be 4
-        $Score.PmdViolations | Should -Be 17
-        $Score.ChangedCoverage | Should -Be 95.9
+        $Score.CpdBlocks | Should -Be 0
+        $Score.PmdViolations | Should -Be 1
+        $Score.ChangedCoverage | Should -Be 100
     }
 
     It 'leaves the repo clean' {
@@ -42,29 +58,41 @@ Describe 'Measure-Run' {
     }
 
     It 'reports deltas against ex-start' {
-        $Score.CpdDelta | Should -Be 2
-        $Score.PmdDelta | Should -Be 1
+        $Score.CpdDelta | Should -Be 0
+        $Score.PmdDelta | Should -Be 0
     }
 
     It 'reports diff stats against ex-start including untracked files' {
-        $Score.FilesTouched | Should -Be 13
+        $Score.FilesTouched | Should -Be 2
         $Score.LinesAdded | Should -BeGreaterThan 0
         $Score.LinesRemoved | Should -BeGreaterOrEqual 0
     }
 
     It 'reads cost and minutes from the export' {
-        $Score.Cost | Should -BeGreaterThan 0.48
-        $Score.Cost | Should -BeLessThan 0.49
-        $Score.Minutes | Should -BeGreaterThan 4.4
-        $Score.Minutes | Should -BeLessThan 4.6
+        $Score.Cost | Should -Be 0.5
+        $Score.Minutes | Should -Be 4.5
+    }
+
+    It 'reports each hidden check by name with its pass state' {
+        $Score.HiddenResults | Should -HaveCount 2
+        ($Score.HiddenResults.Name | Sort-Object) | Should -Be @('check_01_ping_still_answers', 'check_02_hello_greets')
+        @($Score.HiddenResults | Where-Object Passed) | Should -HaveCount 2
+        $Score.HiddenResults[0].PSObject.Properties.Name | Should -Be @('Name', 'Passed')
+    }
+
+    It 'reads the token counts from the export' {
+        $Score.InputTokens | Should -Be 10
+        $Score.OutputTokens | Should -Be 20
+        $Score.TotalTokens | Should -Be 185
     }
 
     It 'writes the score file next to the repo, not inside it' {
         Test-Path $ScoreFile | Should -BeTrue
-        Test-Path (Join-Path $Repo 'sonnet-oneshot.score.json') | Should -BeFalse
+        Test-Path (Join-Path $Repo 'run-0001.score.json') | Should -BeFalse
         $stored = Get-Content $ScoreFile -Raw | ConvertFrom-Json
         $stored.HiddenPassed | Should -Be $Score.HiddenPassed
         $stored.CpdBlocks | Should -Be $Score.CpdBlocks
+        $stored.TotalTokens | Should -Be $Score.TotalTokens
     }
 
     It 'refuses a checks dir without package.txt' {
@@ -82,7 +110,7 @@ Describe 'Measure-Run' {
         $checks = Join-Path ([IO.Path]::GetTempPath()) "measure-badpkg-$([guid]::NewGuid().ToString('N'))"
         New-Item -ItemType Directory -Path $checks | Out-Null
         Copy-Item (Join-Path $ChecksDir 'HiddenChecksTest.java') $checks
-        Set-Content (Join-Path $checks 'package.txt') 'com.workshop.other' -NoNewline
+        Set-Content (Join-Path $checks 'package.txt') 'com.example.other' -NoNewline
         try {
             { Measure-Run -Repo $Repo -ChecksDir $checks -ExportPath $ExportPath } | Should -Throw '*but HiddenChecksTest.java declares*'
         } finally {
@@ -128,8 +156,8 @@ Describe 'Measure-Run on code that does not compile' {
         $script:BrokenRepo = Join-Path ([IO.Path]::GetTempPath()) "brokenrun-$([guid]::NewGuid().ToString('N').Substring(0, 8))\run"
         New-Item -ItemType Directory -Path $script:BrokenRepo | Out-Null
         $null = robocopy $script:Repo $script:BrokenRepo /E /XD target /NFL /NDL /NJH /NJS /NP
-        Set-Content (Join-Path $script:BrokenRepo 'src\main\java\com\workshop\library\Broken.java') `
-            'package com.workshop.library; class Broken { int x = "not an int"; }'
+        Set-Content (Join-Path $script:BrokenRepo 'src\main\java\com\example\scorerfixture\Broken.java') `
+            'package com.example.scorerfixture; class Broken { int x = "not an int"; }'
         $script:BrokenScore = Measure-Run -Repo $script:BrokenRepo -ChecksDir $script:ChecksDir -ExportPath $script:ExportPath
     }
 
@@ -139,7 +167,7 @@ Describe 'Measure-Run on code that does not compile' {
 
     It 'scores 0/N with failing existing tests instead of throwing' {
         $BrokenScore.HiddenPassed | Should -Be 0
-        $BrokenScore.HiddenTotal | Should -Be 26
+        $BrokenScore.HiddenTotal | Should -Be 2
         $BrokenScore.ExistingTests | Should -Be 'FAIL'
     }
 }

@@ -28,6 +28,39 @@ function Get-MeasuredRunPrompt {
     Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:CellPromptFiles[$Cell])) -Values @{ TICKET = $TicketText }
 }
 
+function Read-RunMap {
+    param([string]$MapFile)
+    $map = [ordered]@{}
+    if (Test-Path -LiteralPath $MapFile) {
+        foreach ($entry in (Get-Content -LiteralPath $MapFile -Raw | ConvertFrom-Json).PSObject.Properties) { $map[$entry.Name] = $entry.Value }
+    }
+    $map
+}
+
+function New-UnusedNeutralName {
+    param($Map)
+    do { $name = 'run-{0:x4}' -f (Get-Random -Maximum 65536) } while ($Map.Values -contains $name)
+    $name
+}
+
+# 'run-<4 hex>' for a cell and run number, remembered in <RunsRoot>\<domain>\run-map.json so reruns find the same folder.
+function Get-NeutralRunName {
+    param(
+        [Parameter(Mandatory)][string]$Domain, [Parameter(Mandatory)][string]$Cell, [Parameter(Mandatory)][int]$Number,
+        [string]$RunsRoot = $script:DefaultRunsRoot
+    )
+
+    $mapFile = Join-Path $RunsRoot "$Domain\run-map.json"
+    $map = Read-RunMap $mapFile
+    $key = "$Cell-$Number"
+    if (-not $map.Contains($key)) {
+        $map[$key] = New-UnusedNeutralName $map
+        New-Item -ItemType Directory -Path (Split-Path $mapFile) -Force | Out-Null
+        Save-JsonFile -Path $mapFile -Value $map
+    }
+    $map[$key]
+}
+
 function Get-GitLines {
     param([string]$Repo, [string[]]$GitArguments)
     @(& git -C $Repo @GitArguments 2>$null | Where-Object { $_ })
@@ -84,11 +117,12 @@ function Invoke-ScoringWithRetry {
 function Invoke-RunAttempt {
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][int]$Number, [Parameter(Mandatory)][string]$Title)
 
-    $runDir = Join-Path $Context.RunsRoot "$($Context.Domain)\$($Context.Cell)-$Number"
+    $runName = Get-NeutralRunName -Domain $Context.Domain -Cell $Context.Cell -Number $Number -RunsRoot $Context.RunsRoot
+    $runDir = Join-Path $Context.RunsRoot "$($Context.Domain)\$runName"
     New-StartClone -HistoryDir $Context.HistoryDir -Destination $runDir
     Assert-RunCloneIsClean -RunDir $runDir
 
-    $promptFile = Join-Path $Context.PromptDir "s5-$($Context.Cell)-$Number.md"
+    $promptFile = Join-Path $Context.PromptDir "s5-$runName.md"
     Write-PromptFile -Path $promptFile -Text (Get-MeasuredRunPrompt -Cell $Context.Cell -TicketText $Context.TicketText)
 
     $session = Invoke-BudgetedLaunch -Launcher $Context.Launcher -BudgetDir $Context.BudgetDir -Estimate $script:MeasuredRunEstimateUsd `
@@ -100,7 +134,7 @@ function Invoke-RunAttempt {
 function Invoke-MeasuredRun {
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][int]$Number)
 
-    $name = "$($Context.Cell)-$Number"
+    $name = Get-NeutralRunName -Domain $Context.Domain -Cell $Context.Cell -Number $Number -RunsRoot $Context.RunsRoot
     $recordFile = Join-Path $Context.RunsRoot "$($Context.Domain)\$name.run.json"
     $record = [ordered]@{
         Domain = $Context.Domain; Cell = $Context.Cell; N = $Number; Status = 'started'
@@ -186,7 +220,8 @@ function Invoke-MeasuredRuns {
     $records = [Collections.Generic.List[object]]::new()
     $null = Invoke-WithEnvironment (Get-MavenTrustEnvironment) {
         foreach ($number in $Numbers) {
-            $recordFile = Join-Path $RunsRoot "$Domain\$Cell-$number.run.json"
+            $runName = Get-NeutralRunName -Domain $Domain -Cell $Cell -Number $number -RunsRoot $RunsRoot
+            $recordFile = Join-Path $RunsRoot "$Domain\$runName.run.json"
             if (Test-RunAlreadyFinished -RecordFile $recordFile) { continue }
             $record = Invoke-MeasuredRun -Context $context -Number $number
             $records.Add($record)

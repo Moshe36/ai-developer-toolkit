@@ -143,6 +143,9 @@ function Invoke-CleanRun {
             [IO.File]::WriteAllText($exportPath, $exportJson, [Text.UTF8Encoding]::new($false))
 
             $info = ($exportJson | ConvertFrom-Json).info
+            if ($info.outcome -ne 'succeeded') {
+                throw "opencode session $sessionId ended with outcome '$($info.outcome)', not 'succeeded' (export kept at $exportPath)"
+            }
             [pscustomobject]@{
                 SessionId  = $sessionId
                 Cost       = [double]$info.cost

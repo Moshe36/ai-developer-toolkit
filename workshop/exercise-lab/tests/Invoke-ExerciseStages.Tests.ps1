@@ -333,6 +333,23 @@ ResultActions get(String url) { return null; }
         $result.NonLiteralCalls | Should -Be 0
     }
 
+    It 'reads a get call qualified with MockMvcRequestBuilders' {
+        $result = Get-CheckSourceRoutes -Source 'mvc.perform(MockMvcRequestBuilders.get("/x"));'
+        $result.Routes | Should -Be @('GET /x')
+        $result.NonLiteralCalls | Should -Be 0
+    }
+
+    It 'reads the method and the literal route of a request(HttpMethod.X, ...) call' {
+        $source = @'
+mvc.perform(request(HttpMethod.PATCH, "/x/{id}").content(b));
+mvc.perform(MockMvcRequestBuilders.request(HttpMethod.DELETE, "/y"));
+mvc.perform(request(HttpMethod.PUT, url));
+'@
+        $result = Get-CheckSourceRoutes -Source $source
+        $result.Routes | Should -Be @('DELETE /y', 'PATCH /x/{}')
+        $result.NonLiteralCalls | Should -Be 1
+    }
+
     It 'counts a concatenated or variable path as a non-literal call' {
         $source = 'mvc.perform(post("/a/" + id + "/b")); mvc.perform(get(url)); mvc.perform(put("/ok"));'
         $result = Get-CheckSourceRoutes -Source $source
@@ -553,6 +570,13 @@ Describe 'New-StartClone' {
 
         Test-Path (Join-Path $script:Clone 'Later.java') | Should -BeFalse
         (Get-GitOutput $script:Clone @('rev-parse', 'HEAD')) | Should -Be (Get-GitOutput $script:History @('rev-parse', 'ex-start^{commit}'))
+    }
+
+    It 'leaves no FETCH_HEAD and an empty reflog' {
+        New-StartClone -HistoryDir $script:History -Destination $script:Clone
+
+        Test-Path (Join-Path $script:Clone '.git\FETCH_HEAD') | Should -BeFalse
+        (Get-GitOutput $script:Clone @('reflog')) | Should -BeNullOrEmpty
     }
 
     It 'refuses a destination that already holds files' {
@@ -834,6 +858,15 @@ Describe 'Invoke-SolutionStage' {
         Test-Path (Join-Path $script:Lab 'tasks\work\s4-solution') | Should -BeFalse
     }
 
+    It 'saves every check with its start-code outcome in start-score.json' {
+        $null = Invoke-StubSolutionStage
+
+        $start = Get-Content (Join-Path $script:Lab 'tasks\solution\start-score.json') -Raw | ConvertFrom-Json
+        $start.Results | Should -HaveCount 16
+        $start.Results[0].PSObject.Properties.Name | Should -Be @('Name', 'Passed')
+        $start.Results[0].Name | Should -Be 'check_01'
+        @($start.Results | Where-Object Passed) | Should -HaveCount 0
+    }
     It 'audits the whole solution session against its clone' {
         $null = Invoke-StubSolutionStage
         Should -Invoke Test-RunIsolation -Times 1 -Exactly -ParameterFilter { $AllowedRoot -eq $script:Launches[0].WorkDir }

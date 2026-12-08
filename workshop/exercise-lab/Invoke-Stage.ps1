@@ -708,7 +708,17 @@ function New-StartClone {
     foreach ($branch in @(& git -C $Destination branch --format='%(refname:short)' | Where-Object { $_ -ne 'main' })) {
         & git -C $Destination branch -q -D $branch
     }
+    Remove-CloneProvenance -CloneDir $Destination
     New-RunTempDirectory -WorkDir $Destination | Out-Null
+}
+
+# The fetch and the checkout leave traces of where the clone came from (FETCH_HEAD, reflog entries naming the history path).
+function Remove-CloneProvenance {
+    param([Parameter(Mandatory)][string]$CloneDir)
+
+    Remove-Item -LiteralPath (Join-Path $CloneDir '.git\FETCH_HEAD') -Force -ErrorAction SilentlyContinue
+    & git -C $CloneDir reflog expire --expire=now --expire-unreachable=now --all
+    if ($LASTEXITCODE -ne 0) { throw "git reflog expire failed in $CloneDir" }
 }
 
 # ---- S3: the exercise ticket ----
@@ -988,11 +998,12 @@ function Get-RoutesInText {
 function Get-CheckSourceRoutes {
     param([Parameter(Mandatory)][string]$Source)
 
-    $callPattern = '(?<=(?:[(=,{;:?]|\breturn)\s*)(?<verb>get|post|put|patch|delete)\s*\(\s*(?:"(?<path>(?:[^"\\\r\n]|\\.)*)"(?=\s*[,)]))?'
+    $callPattern = '(?<=(?:[(=,{;:?]|\breturn)\s*)(?:(?:MockMvcRequestBuilders\.)?(?<verb>get|post|put|patch|delete)\s*\(|(?:MockMvcRequestBuilders\.)?request\s*\(\s*(?:org\.springframework\.http\.)?HttpMethod\.(?<requestVerb>GET|POST|PUT|PATCH|DELETE)\s*,)\s*(?:"(?<path>(?:[^"\\\r\n]|\\.)*)"(?=\s*[,)]))?'
     $routes = [Collections.Generic.List[string]]::new()
     $nonLiteralCalls = 0
     foreach ($call in [regex]::Matches($Source, $callPattern)) {
-        if ($call.Groups['path'].Success) { $routes.Add((ConvertTo-RouteKey -Method $call.Groups['verb'].Value -Path $call.Groups['path'].Value)) }
+        $verb = if ($call.Groups['verb'].Success) { $call.Groups['verb'].Value } else { $call.Groups['requestVerb'].Value }
+        if ($call.Groups['path'].Success) { $routes.Add((ConvertTo-RouteKey -Method $verb -Path $call.Groups['path'].Value)) }
         else { $nonLiteralCalls++ }
     }
     [pscustomobject]@{ Routes = @($routes | Sort-Object -Unique); NonLiteralCalls = $nonLiteralCalls }
@@ -1403,7 +1414,7 @@ function Invoke-SolutionStage {
         if ($LASTEXITCODE -ne 0) { throw "The solution patch does not apply to a clean $($script:StartTag) clone" }
 
         Save-JsonFile -Path (Join-Path $solutionDir 'solution.score.json') -Value $score
-        Save-JsonFile -Path (Join-Path $solutionDir 'start-score.json') -Value ([pscustomobject]@{ Passed = $startRun.Passed; Total = $startRun.Total })
+        Save-JsonFile -Path (Join-Path $solutionDir 'start-score.json') -Value ([pscustomobject]@{ Passed = $startRun.Passed; Total = $startRun.Total; Results = @(Select-CheckNameAndOutcome $startRun.Results) })
         Save-JsonFile -Path (Join-Path $solutionDir 'solution-report.json') -Value ([pscustomobject]@{
                 SessionCost = $session.Cost; FeedbackRounds = $feedbackRounds; BlindReruns = $blindReruns; DroppedChecks = $dropped.ToArray()
             })

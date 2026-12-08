@@ -105,7 +105,7 @@ Describe 'Measured runs' {
         It 'gives each run a clone with no remote, only the ex-start tag and only the main branch' {
             $null = Invoke-StubbedRuns -Lab $script:Lab -Launcher (New-RecordingLauncher)
             $launch = $script:Launches[0]
-            $launch.WorkDir | Should -Be (Join-Path $script:Lab.RunsRoot 'tasks\oneshot-1')
+            $launch.WorkDir | Should -Be (Join-Path $script:Lab.RunsRoot ('tasks\' + (Get-NeutralRunName -Domain tasks -Cell oneshot -Number 1 -RunsRoot $script:Lab.RunsRoot)))
             $launch.Remotes | Should -HaveCount 0
             $launch.Tags | Should -Be @('ex-start')
             $launch.Branches | Should -Be @('main')
@@ -125,6 +125,33 @@ Describe 'Measured runs' {
         }
     }
 
+    Context 'neutral run names' {
+        It 'names the run folder, prompt file and session title without the cell' -ForEach @(
+            @{ Cell = 'oneshot' }, @{ Cell = 'process' }
+        ) {
+            $null = Invoke-StubbedRuns -Lab $script:Lab -Cell $Cell -Launcher (New-RecordingLauncher)
+            $launch = $script:Launches[0]
+            $launch.WorkDir | Should -Match '\\run-[0-9a-f]{4}$'
+            foreach ($revealing in @($launch.WorkDir, $launch.PromptFile, $launch.Title)) {
+                $revealing | Should -Not -Match 'oneshot|process'
+            }
+            @(Get-ChildItem (Join-Path $script:Lab.RunsRoot 'tasks') -Filter "*$Cell*") | Should -HaveCount 0
+        }
+
+        It 'returns the same name for the same run and different names for different runs' {
+            $first = Get-NeutralRunName -Domain tasks -Cell oneshot -Number 1 -RunsRoot $script:Lab.RunsRoot
+            (Get-NeutralRunName -Domain tasks -Cell oneshot -Number 1 -RunsRoot $script:Lab.RunsRoot) | Should -Be $first
+            $names = foreach ($cell in 'oneshot', 'process') { foreach ($n in 1..5) { Get-NeutralRunName -Domain tasks -Cell $cell -Number $n -RunsRoot $script:Lab.RunsRoot } }
+            @($names | Select-Object -Unique) | Should -HaveCount 10
+        }
+
+        It 'keeps the mapping in run-map.json under the domain folder' {
+            $name = Get-NeutralRunName -Domain tasks -Cell process -Number 3 -RunsRoot $script:Lab.RunsRoot
+            $map = Get-Content (Join-Path $script:Lab.RunsRoot 'tasks\run-map.json') -Raw | ConvertFrom-Json
+            $map.'process-3' | Should -Be $name
+        }
+    }
+
     Context 'Invoke-MeasuredRuns prompt and session' {
         It 'sends exactly the frozen <Cell> prompt followed by the ticket verbatim' -ForEach @(
             @{ Cell = 'oneshot' }, @{ Cell = 'process' }
@@ -138,7 +165,7 @@ Describe 'Measured runs' {
             $null = Invoke-StubbedRuns -Lab $script:Lab -Numbers 1, 2 -Launcher (New-RecordingLauncher)
             $script:Launches | Should -HaveCount 2
             @($script:Launches | Where-Object ContinueSessionId) | Should -HaveCount 0
-            $script:Launches.Title | Should -Be @('tasks-s5-oneshot-1', 'tasks-s5-oneshot-2')
+            $script:Launches.Title | Should -Be @((1, 2 | ForEach-Object { 'tasks-s5-' + (Get-NeutralRunName -Domain tasks -Cell oneshot -Number $_ -RunsRoot $script:Lab.RunsRoot) }))
         }
 
         It 'records a scored run with its cost and the score file name' {
@@ -146,8 +173,9 @@ Describe 'Measured runs' {
             $record.Status | Should -Be 'scored'
             $record.SessionCost | Should -Be 0.5
             $record.AuditRedos | Should -Be 0
-            $record.ScoreFile | Should -BeLike '*oneshot-1.score.json'
-            Test-Path (Join-Path $script:Lab.RunsRoot 'tasks\oneshot-1.run.json') | Should -BeTrue
+            $name = Get-NeutralRunName -Domain tasks -Cell oneshot -Number 1 -RunsRoot $script:Lab.RunsRoot
+            $record.ScoreFile | Should -BeLike "*$name.score.json"
+            Test-Path (Join-Path $script:Lab.RunsRoot "tasks\$name.run.json") | Should -BeTrue
         }
 
         It 'skips runs that already finished' {
@@ -168,7 +196,8 @@ Describe 'Measured runs' {
             $record.FailedAuditCost | Should -Be 1
             $script:Launches | Should -HaveCount 2
             $script:Launches[1].HadLeftover | Should -BeFalse
-            $script:Launches.Title | Should -Be @('tasks-s5-oneshot-1', 'tasks-s5-oneshot-1-retry-1')
+            $name = Get-NeutralRunName -Domain tasks -Cell oneshot -Number 1 -RunsRoot $script:Lab.RunsRoot
+            $script:Launches.Title | Should -Be @("tasks-s5-$name", "tasks-s5-$name-retry-1")
             $script:ScorerCalls | Should -Be 1
         }
 
@@ -220,7 +249,7 @@ Describe 'Measured runs' {
             $script:Launches | Should -HaveCount 0
             $records | Should -HaveCount 1
             $records[0].Status | Should -Be 'budget-refused'
-            Test-Path (Join-Path $script:Lab.RunsRoot 'tasks\oneshot-1') | Should -BeFalse
+            Test-Path (Join-Path $script:Lab.RunsRoot ('tasks\' + (Get-NeutralRunName -Domain tasks -Cell oneshot -Number 1 -RunsRoot $script:Lab.RunsRoot))) | Should -BeFalse
         }
 
         It 'records a launcher failure without stopping the other runs' {

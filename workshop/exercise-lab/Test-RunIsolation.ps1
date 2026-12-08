@@ -10,6 +10,8 @@
 #                                     open one file in these dirs (directly, or in one per-project subfolder);
 #                                     no listing, grep, glob or shell.
 # Forbidden tools: skill, subagent, task, webfetch, websearch (flagged even when the call errored).
+# Allowed tools: read, glob, grep, edit, write, shell (the tools the Spike 6 sessions used); any other tool is flagged.
+# A read of a spill file is allowed only when the file name appeared in the output of an earlier tool call of the same export.
 # Tool calls that did not execute (`executed: false`, status `error`) are otherwise ignored.
 #
 # A path is judged by where it resolves, regardless of the operation: a recursive listing, grep or glob whose
@@ -26,6 +28,7 @@
 # except a regex-escaped pipe (`\|`, no space between the backslash and the pipe).
 
 $script:ForbiddenToolNames = @('skill', 'subagent', 'task', 'webfetch', 'websearch')
+$script:AllowedToolNames = @('read', 'glob', 'grep', 'edit', 'write', 'shell')
 $script:PathInputKeys = @('path', 'filePath', 'file_path', 'workdir', 'cwd', 'directory', 'dir', 'file')
 $script:FileContentKeys = @('content', 'oldString', 'newString')
 $script:GlobWildcards = [char[]]@('*', '?', '[', '{')
@@ -207,6 +210,14 @@ function Get-InputEntries {
 
 # An errored tool part is `executed: false` with `state.status: error` (e.g. an edit on a file that does not exist):
 # the tool never ran, so no content reached the agent and nothing outside the run folder was touched.
+function Get-ToolOutputText {
+    param($ToolPart)
+    $output = if ($ToolPart.state.content) { $ToolPart.state.content } else { $ToolPart.state.output }
+    if ($null -eq $output) { return '' }
+    if ($output -is [string]) { return $output }
+    $output | ConvertTo-Json -Depth 5 -Compress
+}
+
 function Test-ToolDidNotExecute {
     param($ToolPart)
     $ToolPart.executed -eq $false -and $ToolPart.state.status -eq 'error'
@@ -228,6 +239,12 @@ function Test-RunIsolation {
 
     $violations = [System.Collections.Generic.List[string]]::new()
 
+    $earlierToolOutput = [System.Text.StringBuilder]::new()
+    $isSpillFileSeenInEarlierOutput = {
+        param([string]$Path)
+        $earlierToolOutput.ToString().Contains((Split-Path $Path -Leaf))
+    }
+
     $isAllowed = {
         param([string]$Path, [string]$Tool, [string]$Source)
         if (Test-IsUnderPath $Path $runRoot) { return $true }
@@ -235,7 +252,7 @@ function Test-RunIsolation {
         if (Test-IsUnderPath $Path $jdkRoot) { return $true }
         $isDirectRead = $Tool -eq 'read' -and $script:PathInputKeys -contains $Source
         foreach ($spillDirectory in $spillDirectories) {
-            if ($isDirectRead -and (Test-IsSpillFile $Path $spillDirectory)) { return $true }
+            if ($isDirectRead -and (Test-IsSpillFile $Path $spillDirectory) -and (& $isSpillFileSeenInEarlierOutput $Path)) { return $true }
         }
         $false
     }
@@ -260,11 +277,17 @@ function Test-RunIsolation {
         $violations.Add("no tool calls found in '$ExportPath': export shape unrecognized or empty session")
     }
 
+    $pendingOutput = ''
     foreach ($part in $toolParts) {
+        $null = $earlierToolOutput.Append($pendingOutput)
+        $pendingOutput = Get-ToolOutputText $part
         $tool = Get-ToolName $part
         $toolInput = Get-ToolInput $part
         if ($script:ForbiddenToolNames -contains $tool.ToLowerInvariant()) {
             & $addViolation "forbidden tool call: $tool"
+        }
+        elseif ($script:AllowedToolNames -notcontains $tool.ToLowerInvariant()) {
+            & $addViolation "tool not in the allowlist: $tool"
         }
         if (-not $toolInput -or (Test-ToolDidNotExecute $part)) { continue }
 

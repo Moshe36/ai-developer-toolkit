@@ -4,6 +4,7 @@ BeforeAll {
     . (Join-Path $PSScriptRoot '..\Test-RunIsolation.ps1')
 
     $script:RunRoot = 'C:\runs\tasks\oneshot-1'
+    $script:Spike6ExportsRoot = 'C:\Users\moshemoa\exercise-lab\exports'
 
     function Get-Fixture {
         param([string]$Name)
@@ -40,14 +41,19 @@ BeforeAll {
     }
 
     function Invoke-ToolAudit {
-        param([string]$Tool, [hashtable]$ToolInput, [switch]$Errored)
+        param([string]$Tool, [hashtable]$ToolInput, [switch]$Errored, [string]$EarlierOutput)
         $toolPart = @{ type = 'tool'; name = $Tool; state = @{ status = 'completed'; input = $ToolInput } }
         if ($Errored) {
             $toolPart.executed = $false
             $toolPart.state.status = 'error'
             $toolPart.state.error = @{ type = 'tool.execution'; message = 'File not found' }
         }
-        $export = @{ info = @{ id = 'ses_inline' }; messages = @(@{ type = 'assistant'; content = @($toolPart) }) }
+        $parts = @($toolPart)
+        if ($EarlierOutput) {
+            $earlierPart = @{ type = 'tool'; name = 'shell'; state = @{ status = 'completed'; input = @{ command = 'mvn test'; workdir = $script:RunRoot }; content = $EarlierOutput } }
+            $parts = @($earlierPart, $toolPart)
+        }
+        $export = @{ info = @{ id = 'ses_inline' }; messages = @(@{ type = 'assistant'; content = $parts }) }
         $file = Join-Path $TestDrive "$([guid]::NewGuid().ToString('N')).json"
         $export | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file -Encoding utf8
         Invoke-AuditOfFile $file
@@ -223,15 +229,65 @@ Describe 'Test-RunIsolation' {
         }
 
         It 'lets only the read tool open one spill file in the opencode spill dir (or its per-project subfolder)' {
-            (Invoke-ToolAudit 'read' @{ path = 'C:\fakeuser\.local\share\opencode\shell\sh_1.out' }).Passed | Should -BeTrue
-            (Invoke-ToolAudit 'read' @{ path = 'C:\fakeuser\.local\share\opencode\shell\proj1\sh_1.out' }).Passed | Should -BeTrue
-            (Invoke-ToolAudit 'read' @{ path = 'C:\fakeuser\.local\share\opencode\shell\proj1\deeper\sh_1.out' }).Passed | Should -BeFalse
+            $seen = 'full output saved to C:\fakeuser\.local\share\opencode\shell\sh_1.out'
+            (Invoke-ToolAudit 'read' @{ path = 'C:\fakeuser\.local\share\opencode\shell\sh_1.out' } -EarlierOutput $seen).Passed | Should -BeTrue
+            (Invoke-ToolAudit 'read' @{ path = 'C:\fakeuser\.local\share\opencode\shell\proj1\sh_1.out' } -EarlierOutput $seen).Passed | Should -BeTrue
+            (Invoke-ToolAudit 'read' @{ path = 'C:\fakeuser\.local\share\opencode\shell\proj1\deeper\sh_1.out' } -EarlierOutput $seen).Passed | Should -BeFalse
+        }
+
+        It 'flags a read of a spill file whose id never appeared in an earlier tool output' {
+            $result = Invoke-ToolAudit 'read' @{ path = 'C:\fakeuser\.local\share\opencode\shell\sh_9.out' } -EarlierOutput 'full output saved to C:\fakeuser\.local\share\opencode\shell\sh_1.out'
+            $result.Passed | Should -BeFalse
+            ($result.Violations -join "`n") | Should -Match 'sh_9\.out'
+        }
+
+        It 'flags a read of a spill file when no tool output came before it' {
+            (Invoke-ToolAudit 'read' @{ path = 'C:\fakeuser\.local\share\opencode\tool-output\tool_abc' }).Passed | Should -BeFalse
+        }
+
+        It 'flags a spill file read that comes before the output naming it' {
+            $export = @{ messages = @(@{ type = 'assistant'; content = @(
+                        @{ type = 'tool'; name = 'read'; state = @{ status = 'completed'; input = @{ path = 'C:\fakeuser\.local\share\opencode\shell\sh_5.out' } } }
+                        @{ type = 'tool'; name = 'shell'; state = @{ status = 'completed'; input = @{ command = 'dir'; workdir = $script:RunRoot }; content = 'saved to C:\fakeuser\.local\share\opencode\shell\sh_5.out' } }
+                    ) }) }
+            $file = Join-Path $TestDrive 'spill-order.json'
+            $export | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $file -Encoding utf8
+            (Invoke-AuditOfFile $file).Passed | Should -BeFalse
         }
 
         It 'does not let grep, glob or the shell reach into the spill dir' {
             (Invoke-ToolAudit 'grep' @{ pattern = 'x'; path = 'C:\fakeuser\.local\share\opencode\shell' }).Passed | Should -BeFalse
             (Invoke-ToolAudit 'glob' @{ pattern = 'C:\fakeuser\.local\share\opencode\shell\**' }).Passed | Should -BeFalse
             (Invoke-ShellAudit 'Get-Content C:\fakeuser\.local\share\opencode\shell\sh_1.out').Passed | Should -BeFalse
+        }
+    }
+
+    Context 'tool allowlist' {
+        It 'allows <Tool>' -ForEach @(
+            @{ Tool = 'read' }, @{ Tool = 'glob' }, @{ Tool = 'grep' }, @{ Tool = 'edit' }, @{ Tool = 'write' }, @{ Tool = 'shell' }
+        ) {
+            (Invoke-ToolAudit $Tool @{ path = 'pom.xml' }).Passed | Should -BeTrue
+        }
+
+        It 'flags a tool outside the allowlist' {
+            $result = Invoke-ToolAudit 'mcp_browser' @{ path = 'pom.xml' }
+            $result.Passed | Should -BeFalse
+            ($result.Violations -join "`n") | Should -Match 'not in the allowlist: mcp_browser'
+        }
+
+        It 'flags a tool outside the allowlist even when the call errored' {
+            (Invoke-ToolAudit 'mcp_browser' @{ path = 'pom.xml' } -Errored).Passed | Should -BeFalse
+        }
+
+        It 'passes every Spike 6 measured-run export on the tool allowlist' {
+            $measuredRuns = Join-Path $script:Spike6ExportsRoot '*\s5'
+            if (-not (Test-Path $measuredRuns)) { Set-ItResult -Skipped -Because 'the Spike 6 exports are not on this machine'; return }
+            $exports = @(Get-ChildItem (Join-Path $measuredRuns '*.json'))
+            $exports | Should -HaveCount 20
+            $violations = foreach ($export in $exports) {
+                (Invoke-AuditOfFile $export.FullName).Violations | Where-Object { $_ -like '*allowlist*' }
+            }
+            $violations | Should -BeNullOrEmpty
         }
     }
 
