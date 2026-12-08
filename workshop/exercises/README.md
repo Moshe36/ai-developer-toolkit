@@ -190,12 +190,17 @@ Outputs: stage outputs under `C:\Users\moshemoa\exercise-lab\<domain>\` (`seed\`
 Tests (Pester 5.5+):
 
 ```powershell
-Import-Module Pester -MinimumVersion 5.5
-$tests = Get-ChildItem workshop\exercise-lab\tests\*.Tests.ps1 | Where-Object Name -ne 'Invoke-CleanRun.Tests.ps1'
-Invoke-Pester -Path $tests.FullName
+# Fast: every file in its own process, in parallel, without tests tagged Slow (real Maven builds)
+workshop\exercise-lab\tests\Run-Tests.ps1 -Fast
+
+# Full: also the Slow tests
+workshop\exercise-lab\tests\Run-Tests.ps1
+
+# One file, tuned parallelism
+workshop\exercise-lab\tests\Run-Tests.ps1 -Path workshop\exercise-lab\tests\Budget.Tests.ps1 -ThrottleLimit 4
 ```
 
-Do not run `Invoke-CleanRun.Tests.ps1` casually: it makes paid LLM calls (about $0.03 per run of the suite).
+The runner skips `Invoke-CleanRun.Tests.ps1` and refuses to run it. Do not run `Invoke-CleanRun.Tests.ps1` casually: it makes paid LLM calls (about $0.03 per run of the suite).
 
 ### Before a re-run
 
