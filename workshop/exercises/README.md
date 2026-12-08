@@ -1,0 +1,276 @@
+# Brownfield exercises
+
+Two Spring Boot exercises produced by the honest pipeline in Spike 6 ([results](../exercise-spike-results.md#spike-6-honest-pipeline-2026-12-03)):
+
+| Exercise | Folder | Ticket | Hidden checks | Start score |
+|---|---|---|---|---|
+| Task tracker | `tasks/` | Hand over a member's open work to a colleague | 20 | 6 / 20 |
+| Library | `library/` | Fee waivers for members | 22 | 0 / 22 |
+
+The exercise design source is the guideline, section [9.1 "The exercise"](../workshop-guideline.md#1-the-exercise-next-step-blocks-most-other-items).
+
+## Layout
+
+Each exercise folder has the same shape:
+
+| Path | For | Contents |
+|---|---|---|
+| `history.bundle` | Participant | Git bundle of the brownfield repo: 24 commits after the seed, tags `ex-start`, `history-12`, `seed` |
+| `ticket.md` | Participant | The exercise ticket |
+| `app/` | Participant | Working copy of the start repo (`app/docs/api.md`, `app/README.md`, `app/src`, `app/pom.xml`) |
+| `facilitator/` | Facilitator only | Hidden checks, reference solution, roadmap, seed, history report, earlier attempt |
+
+**`facilitator/` holds the hidden checks and the solution. Remove it before handing out the exercise.**
+
+Inside `facilitator/`:
+
+| Path | Contents |
+|---|---|
+| `checks/` | `HiddenChecksTest.java`, `package.txt` (target package), `REVEAL.md` (what each check targets and why it is fair) |
+| `solution/` | `solution.patch` (diff from `ex-start`), `solution.score.json`, `start-score.json`, `solution-report.json` |
+| `roadmap/` | `tickets.md` (and `tickets-2.md` for tasks' second roadmap part) |
+| `seed.bundle` | The tiny seed repo the history was grown from |
+| `history-report.json` | Class, test, CPD and commit summary of the history |
+| `attempt-1/` | Discarded first ticket and checks (kept for the record; see the spike, "Tickets and checks, attempt 1") |
+
+Note: `tasks/facilitator/attempt-1/` and `library/facilitator/attempt-1/` contain `exercise/ticket.md`, `checks/` and `solution/`. Do not hand these out either.
+
+## How it was produced
+
+Pipeline (Spike 6 method), one role per isolated session:
+
+| Stage | Role | Output |
+|---|---|---|
+| S0 | Seed author | Tiny seed repo (tasks 9 classes, library 10) |
+| S1 | Roadmap PM | Roadmap of PM-style tickets, in two parts |
+| S2 | Developers | 24 commits, one fresh session per ticket, personas Careful / Rushed / New hire / Refactorer, round-robin |
+| S3 | Exercise PM | One exercise ticket, written from the final repo's README and API doc (not the code) |
+| S4 | Check author and solution author | Hidden checks, and a reference solution from a separate session |
+| S5 | Run agents | 5 runs per cell (see section 7) |
+| S6 | Scorer and audit | Scripts, not an LLM |
+| S7 | Reporter | Results section in `workshop/exercise-spike-results.md` |
+
+- **Model:** `github-copilot/claude-sonnet-5.5#medium` for every role and run.
+- **Clean runs:** each session is its own `opencode run --standalone` process in its own folder, with a clean config (no skills, plugins, MCP servers, global instructions or `AGENTS.md`).
+- **Isolation audit:** every session is exported and checked for tool calls outside its folder. Spike 6: 20 of 20 measured runs passed on the first attempt.
+- **Human gates (all passed):** Moshe approved both seeds, extended both histories from 12 to 24 tickets, and approved the tickets and checks after a fairness rework.
+- **Key rulings:**
+  - Tickets name every brand-new endpoint once, with at most 8 rules.
+  - Checks use only routes that appear in the ticket or in `docs/api.md`.
+  - Rejection checks assert only "4xx and nothing changed", unless the ticket or a documented convention fixes the status code.
+  - Tasks' history docs contain control characters (BEL, ESC) from a PowerShell string. They were kept as natural drift; the library docs are clean.
+
+## Participant setup
+
+Requirements: Java 21, Maven, Git.
+
+```powershell
+git clone <path-to>\history.bundle my-exercise
+cd my-exercise
+git checkout ex-start
+```
+
+- Check the tag names with `git bundle list-heads history.bundle`. Both bundles have `ex-start`, which is the start point. Repo root has `pom.xml`, `src/`, `docs/`.
+- Build and test: `mvn test`.
+- Corporate PKIX proxy: set the trust store for Maven first:
+  ```powershell
+  $env:MAVEN_OPTS = "-Djavax.net.ssl.trustStoreType=Windows-ROOT"
+  ```
+  The scorer sets the same option itself.
+- Spring Boot: tasks 3.5.7, library 3.5.10.
+
+## Facilitator: scoring a participant repo
+
+### Hidden checks (manual)
+
+1. Read `facilitator/checks/package.txt` (`com.example.tasktracker` for tasks, `com.example.library` for library).
+2. Copy `facilitator/checks/HiddenChecksTest.java` into `src/test/java/<package path>/` of the participant repo.
+3. Run `mvn test`. Each check is a JUnit test; count the passes out of 20 (tasks) or 22 (library).
+
+### Scripted scoring
+
+`workshop/exercise-lab/Measure-Run.ps1` defines `Measure-Run`. Dot-source it and call:
+
+```powershell
+. .\workshop\exercise-lab\Measure-Run.ps1
+Measure-Run -Repo <repo> -ChecksDir <domain>\facilitator\checks -ExportPath <session-export.json> [-MavenTimeoutMinutes 15]
+```
+
+| Parameter | Required | Meaning |
+|---|---|---|
+| `-Repo` | yes | Repo to score |
+| `-ChecksDir` | yes | Folder with `HiddenChecksTest.java` and `package.txt` |
+| `-ExportPath` | yes | Session export JSON (cost, minutes) |
+| `-MavenTimeoutMinutes` | no (15) | Maven timeout |
+
+It writes `<repo>.score.json` next to the repo and returns the same object. Fields: `HiddenPassed`, `HiddenTotal`, `ExistingTests`, `ChangedCoverage`, `CpdBlocks`/`CpdDelta`, `PmdViolations`/`PmdDelta`, `LinesAdded`, `LinesRemoved`, `FilesTouched`, `Cost`, `Minutes`. It copies the repo to a scratch folder, so the repo is not changed.
+
+### Baselines
+
+| Repo | Hidden checks | Notes |
+|---|---|---|
+| Tasks, untouched `ex-start` | 6 / 20 | Checks 07, 08, 09, 10, 11 and 14 pass with no feature (they are "rejected, nothing changes" checks, and a missing route also returns 4xx) |
+| Library, untouched `ex-start` | 0 / 22 | |
+| Tasks, reference solution | 20 / 20 | Existing tests PASS, changed-code coverage 97.8 |
+| Library, reference solution | 22 / 22 | Existing tests PASS, changed-code coverage 99.2 |
+
+Tasks: a score of 6 out of 20 on the start code is the free baseline, not a participant result.
+
+## What we learned (Spike 6)
+
+Results per domain, median [min–max] over 5 runs per cell. "Real difference" follows the rule in section 7 of the spike.
+
+### Tasks (hand over a member's open work)
+
+| Metric | One-shot | Process | Real difference? |
+|---|---|---|---|
+| Hidden checks passed (of 20) | 20 [20–20] | 20 [20–20] | no |
+| Existing tests | PASS ×5 (a first scoring of run 1 failed, see audit) | PASS ×5 | no |
+| Tests in the repo after the run | 31 [31–32] | 35 [35–35] | **yes** |
+| Coverage of changed classes, % | 97.8 [96.7–97.8] | 97.8 [97.8–98.1] | no |
+| CPD blocks (Δ vs `ex-start`) | 1 [1–1] (Δ 0) | 1 [1–1] (Δ 0) | no |
+| PMD violations (Δ) | 10 [10–10] (Δ 0) | 10 [10–10] (Δ 0) | no |
+| Lines added | 95 [79–107] | 182 [174–183] | **yes** |
+| Lines removed | 0 [0–1] | 1 [0–3] | no |
+| Files touched | 3 [3–4] | 5 [4–5] | **yes** (ranges overlap; median gap 2 > range 1) |
+| Cost, USD | 0.074 [0.059–0.101] | 0.147 [0.138–0.181] | **yes** |
+| Wall time, min | 1.70 [1.20–1.99] | 2.67 [2.13–5.47] | **yes** |
+| Total tokens | 182,693 [150,401–286,414] | 610,331 [472,107–749,233] | **yes** |
+| Output tokens | 5,164 [3,455–7,129] | 8,830 [7,911–9,098] | **yes** |
+
+### Library (fee waivers)
+
+| Metric | One-shot | Process | Real difference? |
+|---|---|---|---|
+| Hidden checks passed (of 22) | 22 [22–22] | 22 [22–22] | no |
+| Existing tests | PASS ×5 | PASS ×5 | no |
+| Tests in the repo after the run | 53 [52–54] | 61 [59–66] | **yes** |
+| Coverage of changed classes, % | 99.2 [99.2–99.2] | 99.5 [99.5–99.5] | **yes by the rule, but 0.3 points** |
+| CPD blocks (Δ vs `ex-start`) | 0 [0–0] (Δ 0) | 0 [0–0] (Δ 0) | no |
+| PMD violations (Δ) | 10 [10–10] (Δ 1) | 10 [10–10] (Δ 1) | no |
+| Lines added | 252 [235–265] | 402 [357–454] | **yes** |
+| Lines removed | 2 [2–4] | 11 [4–13] | no (median gap 9 = range 9) |
+| Files touched | 6 [5–6] | 6 [6–7] | no |
+| Cost, USD | 0.105 [0.083–0.171] | 0.227 [0.163–0.263] | **yes, by the median-gap rule only** (ranges overlap) |
+| Wall time, min | 2.04 [1.74–3.83] | 3.08 [2.38–4.90] | no |
+| Total tokens | 388,302 [282,672–646,860] | 705,671 [479,415–858,100] | no (ranges overlap; gap 317,369 < range 378,685) |
+| Output tokens | 6,702 [5,484–10,373] | 14,378 [10,870–17,997] | **yes** |
+
+### Findings
+
+1. **No correctness gap.** All 10 tasks runs scored 20 / 20 and all 10 library runs 22 / 22. One-shot and process cannot be told apart on hidden checks.
+2. **Process does more and costs about twice as much.** It adds 1.6× (library) to 1.9× (tasks) as many lines, ends with more tests, and costs 2.0× (tasks) and 2.2× (library) the one-shot median.
+3. **PMD and CPD cannot see a difference.** PMD is 10 in all 20 runs; CPD is constant per domain (tasks 1, library 0). "No difference" means "not measurable with this instrument", not "equal quality".
+4. **Changed-code coverage is dominated by existing code.** The library 99.2 vs. 99.5 gap is correct under the rule but practically meaningless.
+5. **Tasks checks have a free baseline:** 6 of 20 pass on `ex-start`.
+6. **Wall time** differs in tasks (1.7 vs. 2.7 min), not in library.
+7. **Likely cause of the ceiling:** the tickets name their own touchpoints (for example, the library ticket lists where the balance is used and the expired-member and removal cases). This result is about implementing a spelled-out ticket, not about finding collisions. The data cannot say what happens with tickets that do not name their touchpoints; this spike did not test that.
+
+The spike makes no recommendation. Next steps are for Moshe and the builder to decide from this data.
+
+Known residuals (from the spike): run folder names revealed the cell; the tasks `REVEAL.md` "Targets" column is generic; library checks depend on one status code (17 of 22 assert 201); 19 of 20 runs passed existing tests on the first scoring (one anomaly, not reproduced).
+
+Total spike cost: $9.54 of the $50 cap (tasks $4.19, library $5.36, including discarded attempts).
+
+## Regenerating or re-running
+
+Harness: `workshop/exercise-lab/`. Scripts are dot-sourced libraries with functions; the header comments in each script describe its layout.
+
+| Script | Entry points | Purpose |
+|---|---|---|
+| `Invoke-Stage.ps1` | `Invoke-SeedStage`, `Invoke-RoadmapStage`, `Invoke-HistoryStage` (`-Resume`), `Invoke-ExerciseTicketStage`, `Invoke-CheckStage`, `Invoke-SolutionStage` | Stages S0–S4. Each takes `-Domain tasks\|library` and `-LabRoot` (default `C:\Users\moshemoa\exercise-lab`). Paid LLM calls |
+| `Invoke-MeasuredRuns.ps1` | `Invoke-MeasuredRuns -Domain -Cell oneshot\|process [-Count 5] [-Numbers] [-RunsRoot]` | S5 runs and scoring. Default runs root `C:\Users\moshemoa\exercise-runs`. Paid LLM calls; skips finished runs |
+| `Get-CellSummary.ps1` | `Get-CellSummary -ScoreFiles <files>`, `Compare-Cells $A $B` | Median and min–max per metric; applies the real-difference rule |
+| `Budget.ps1` | `Get-SpentCost -ExportDir`, `Request-Budget`, `Complete-Budget` | $50 cap, from session exports |
+| `Measure-Run.ps1` | `Measure-Run` | Scores one repo (section 5) |
+| `Test-RunIsolation.ps1` | Audit | Fails a session that touches paths outside its folder |
+
+Outputs: stage outputs under `C:\Users\moshemoa\exercise-lab\<domain>\` (`seed\`, `roadmap\`, `history\`, `exercise\`, `checks\`, `solution\`, `exports\`); runs under `C:\Users\moshemoa\exercise-runs\<domain>\` (`<cell>-<n>\`, `<cell>-<n>.score.json`, `<cell>-<n>.run.json`).
+
+Tests (Pester 5.5+):
+
+```powershell
+Import-Module Pester -MinimumVersion 5.5
+$tests = Get-ChildItem workshop\exercise-lab\tests\*.Tests.ps1 | Where-Object Name -ne 'Invoke-CleanRun.Tests.ps1'
+Invoke-Pester -Path $tests.FullName
+```
+
+Do not run `Invoke-CleanRun.Tests.ps1` casually: it makes paid LLM calls (about $0.03 per run of the suite).
+
+### Before a re-run
+
+Harness fixes the spike listed before any new run (not a workshop recommendation):
+
+- Neutral run folder names that do not reveal the cell.
+- A tool allowlist in the audit, not only a list of forbidden tools.
+- Fail a run whose session outcome is not `succeeded`.
+- Per-check start scores in the scorer.
+- Tokens in the scorer (today they are read from exports by hand).
+- Build the report tables from `summary.json` by script.
+- A portable scorer test fixture (tests currently depend on this machine's spike folders).
+- Clear `FETCH_HEAD` and the reflog in run clones.
+- Fix route extraction for qualified `MockMvcRequestBuilders.get(...)` and `request(HttpMethod...)` forms.
+- Restrict reads of tool spill files (the audit can list them but not limit them).
+
+## Decisions and context (for a new session)
+
+### Start here
+
+A new session should read, in order:
+
+1. This README.
+2. `workshop/exercise-spike-results.md` (all spikes; Spike 6 = honest pipeline).
+3. `docs/superpowers/specs/2026-12-03-exercise-honest-spike-design.md`.
+4. `workshop/workshop-guideline.md` (§"9. Open items → 1. The exercise").
+
+### Owner preferences (Moshe)
+
+- Model for all exercise roles and runs: `github-copilot/claude-sonnet-5.5#medium` ("not more not less"). Opus and Laguna are not used.
+- Fair exercise: no tricks, no stakeholder-only knowledge ("I don't want to hack the participants").
+- Honest spikes: no agent may see the design, hints, checks or solutions.
+- Questions to Moshe: grill-me style (`skills/grill-me/skill.md`). One question at a time, each with a recommended answer.
+- Score on correctness, coverage, duplication and cost. Both domains, 5 runs per cell. Cost cap $50; $9.54 spent in Spike 6.
+- Both domains (task tracker, library) are still candidates. None chosen.
+- Report data only; no recommendation beyond the data (spec D11).
+
+### Human gate decisions
+
+1. **Seeds:** both approved.
+2. **Histories:** the first 12 tickets were judged too small. Extended with a second roadmap to 24 tickets, then approved.
+3. **Tickets and checks:** the first attempt was rejected in review as unfair (unnamed routes, fixed 409s, shape discovery). Rerun from scratch under Rulings 10–13, then approved. The first attempt is kept in `facilitator/attempt-1/`.
+
+### Rulings (with cost if wrong)
+
+| # | Ruling | Cost if wrong |
+|---|---|---|
+| 1 | Fix rounds continue a session by id (`--session <id>`), never `--continue` (unsafe in parallel). | Small refactor |
+| 2 | Budget reservations return an id; `Complete-Budget` takes it. | Trivial |
+| 3 | No bash (WSL blocked); use PowerShell equivalents. | None |
+| 4 | Cost is counted from one export per session, overwritten when the session is continued (same Title). | Double counting; caught by test |
+| 5 | Agent TEMP/TMP = `<run>\.tmp`; the audit no longer allows system TEMP. | Hardcoded temp path gets flagged and re-run |
+| 6 | Three old-spike exports stay flagged: they really wrote outside their folder. | None |
+| 7 | The audit ignores tool calls that never executed; a lone "/" in shell text is not a path. | Failed outside read unflagged; no content leaked |
+| 8 | A stopped history resumes from the last committed ticket in a fresh session. | Ticket done twice; only the committed one counts |
+| 9 | Second roadmap (T13–T24) is written from the current README/`api.md`. Personas continue by ticket index. Old `ex-start` renamed `history-12`. | ~$3 |
+| 10 | Prompts paste docs literally (single-pass replace). | None |
+| 11 | Tickets must name each new endpoint (API notes) and have ≤ ~8 rules. | Likely cause of the ceiling |
+| 12 | Checks may call only routes in the ticket or `docs/api.md`. Rejections assert any 4xx and no state change. No request-shape guessing. | Fairness, at the cost of check difficulty |
+| 13 | Ticket, checks and solution rerun from scratch for both domains; old outputs kept. | ~$2 |
+| 14 | Control characters in the tasks history docs (written by an S2 developer through a PowerShell string) kept as natural doc rot. | Runs read slightly garbled docs; ~$0.35 plus history redo to repair |
+| 15 | Token counts are taken from session exports in the report, not stored by the scorer. | None |
+
+### Practical gotchas
+
+- Maven needs `$env:MAVEN_OPTS='-Djavax.net.ssl.trustStoreType=Windows-ROOT'` (PKIX errors otherwise).
+- No bash/WSL; use PowerShell 7.
+- Pester 6.2 is installed: `Import-Module Pester -MinimumVersion 5.5`.
+- `workshop/exercise-lab/tests/Invoke-CleanRun.Tests.ps1` makes paid LLM calls. Exclude it from routine runs. Other suites: 256 pass.
+- `workshop/exercise-lab/prompts/*.md` are pinned to LF in `.gitattributes`. The frozen one-shot and process prompts must stay byte-identical to spec §4.2.
+- Generated working data lives outside the repo:
+  - `C:\Users\moshemoa\exercise-lab` (also `exports\` and `scores\summary.json`).
+  - `C:\Users\moshemoa\exercise-runs` (20 measured runs and `*.score.json`).
+- Run folder names (`oneshot-N` / `process-N`) leaked the cell to the model via the system prompt. Use neutral names next time.
+
+### Open next step
+
+Spike 6 hit the ceiling (all runs full marks), most likely because the tickets name their own touchpoints. Candidate next spike: tickets that state the rules but not where they apply, with checks derived from the code. Apply the "Before a re-run" list first. Moshe has not decided yet.

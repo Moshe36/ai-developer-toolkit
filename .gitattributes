@@ -1,1 +1,2 @@
 workshop/exercise-lab/prompts/*.md text eol=lf
+workshop/exercises/**/*.bundle binary

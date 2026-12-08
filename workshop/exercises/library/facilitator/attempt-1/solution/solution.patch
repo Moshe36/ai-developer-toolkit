@@ -1,0 +1,432 @@
+diff --git a/README.md b/README.md
+index c52c5ae..a53397f 100644
+--- a/README.md
++++ b/README.md
+@@ -17,6 +17,7 @@ A small Spring Boot REST backend for a library. It keeps track of books, the phy
+ - **Loan history**: every checkout creates a permanent loan record (copy, member, checkout time, due date, return time, late fee). `GET /members/{id}/loans` and `GET /copies/{id}/loans` list them, newest first.
+ - **Copy condition**: a return may record the copy's condition (`GOOD`, `WORN` or `DAMAGED`); it is stored on the loan and shown in loan history, and `GET /copies/damaged` lists copies whose last return was `DAMAGED`.
+ - **Fee payments**: record that a member paid some or all of their late fees (`POST /members/{id}/payments`) and list their payment history (`GET /members/{id}/payments`).
++- **Fine waivers**: staff forgive part or all of a member's fees with a reason (`POST /members/{id}/waivers`) and list them (`GET /members/{id}/waivers`).
+ - **Member summary**: `GET /members/{id}/summary` shows copies on loan, overdue copies, waiting reservations, balance and loans remaining before the member's loan limit (5, 8 or 12 by type; current state; 404 for unknown or removed members). Waiting reservations include those with a copy held but not yet picked up.
+ - Lost copies: `POST /copies/{id}/lost` on a checked-out copy retires it, closes the loan as lost and charges the member a 15.00 replacement fee.
+ - **Reservations**: when no copy of a book is available, members queue for it (POST /books/{id}/reservations). The queue is first-come, first-served; members can see their position and cancel (/books/{id}/reservations/{memberId}).
+@@ -37,7 +38,7 @@ A small Spring Boot REST backend for a library. It keeps track of books, the phy
+ - A member has a `type`: `STANDARD` (default), `SENIOR` or `STAFF`, shown on member responses. It is optional on create and edit (omitting it on edit resets it to `STANDARD`); an unknown value gives `400` (`VALIDATION_FAILED`, `field` is `type`). The type sets the loan limit: 5 for `STANDARD`, 8 for `SENIOR`, 12 for `STAFF`. Lowering a type does not affect loans already open; it only matters for new checkouts.
+ - A member may have at most their type's loan limit (5 by default) of copies checked out at once. A checkout that would exceed this fails with `409` (`LOAN_LIMIT_REACHED`). Only copies currently on loan count, so returning a copy frees a slot immediately; past loans do not count.
+ - A member who has at least one overdue copy (checked out with a due date before now) cannot check out another: `409` (`MEMBER_HAS_OVERDUE_COPIES`). Copies on loan but not yet due do not block; once all overdue copies are returned the member can borrow again. Member responses (`GET /members/{id}`, list, create, update) include a `blocked` flag.
+-- A member whose `balance` is 5.00 or more cannot check out a copy: `409` (`MEMBER_FEE_LIMIT_REACHED`, `field` is `memberId`). A balance below 5.00 does not block. The `blocked` flag on member responses is `true` if the member is blocked for overdue copies or for fees; paying the balance below 5.00 unblocks immediately. Returning and renewing are not affected.
++- A member whose `balance` is 5.00 or more cannot check out a copy: `409` (`MEMBER_FEE_LIMIT_REACHED`, `field` is `memberId`). A balance below 5.00 does not block. The `blocked` flag on member responses is `true` if the member is blocked for overdue copies or for fees; paying or waiving the balance below 5.00 unblocks immediately. Returning and renewing are not affected.
+ - Returning a copy completes its open loan record (sets `returnedAt`) rather than creating a new one. Loan records are never deleted: retired copies keep their history, and a removed member's loans stay visible via the copy's history.
+ - Editing uses the same validation as creating; a book may keep its own ISBN and a member their own email, but another record's value gives `409`.
+ - A book can only be removed when it has no copies; a member only when they have no copies checked out (otherwise `409`).
+@@ -46,8 +47,9 @@ A small Spring Boot REST backend for a library. It keeps track of books, the phy
+ - When a copy is returned and the book has a reservation without a copy, the copy becomes `HELD` for the first such member (`heldForMemberId`, `holdExpiresAt`) instead of `AVAILABLE`. Only that member can check it out; anyone else gets `409` (`COPY_HELD`). A held copy cannot be returned, renewed or retired. The hold lasts 3 days; then the reservation expires (is removed) and the copy is held for the next member in the queue, or becomes `AVAILABLE` if nobody is waiting. Expiry is applied when the book or copy is next accessed, using the `Clock` bean, and a chained hold starts when the previous one expired. Checking out the held copy fulfils and removes the reservation. Cancelling a reservation (or removing its member) that holds a copy passes the copy on the same way. The holder is still subject to the loan limit and overdue rules at checkout.
+ - **Copy condition**: a return may record the copy's condition (`GOOD`, `WORN` or `DAMAGED`); it is stored on the loan and shown in loan history, and `GET /copies/damaged` lists copies whose last return was `DAMAGED`.
+ - Late fees: returning an overdue copy records a `lateFee` on the loan: 0.25 per full day overdue at return, at most 10.00 per loan. On-time or less-than-a-day-late returns (and loans returned before this feature) have a fee of 0; loans still on loan show `null`. The fee is fixed at return and never changes.
+-- Member balance: member responses include `balance`, the late fees on the member's loans minus the payments they have made; 0 with no fees. Removing a member removes their balance, but their loan records and payments are kept.
++- Member balance: member responses include `balance`, the late fees on the member's loans minus the payments they have made and the fees waived; 0 with no fees. Removing a member removes their balance, but their loan records and payments are kept.
+ - Payments: staff record a payment for a member with `POST /members/{id}/payments` (`amount`; the time comes from the `Clock` bean). The amount must be positive with at most 2 decimal places (otherwise `400`, `VALIDATION_FAILED`) and cannot exceed the member's current balance (`409`, `PAYMENT_EXCEEDS_BALANCE`). `GET /members/{id}/payments` lists them, newest first. Payments are permanent: there is no edit or delete, so a mistake is not corrected in place.
++- Waivers: staff waive fees with `POST /members/{id}/waivers` (`amount` and a required non-blank `reason` of at most 200 characters; the time comes from the `Clock` bean). The amount must be positive with at most 2 decimal places (otherwise `400`, `VALIDATION_FAILED`) and cannot exceed the current balance (`409`, `WAIVER_EXCEEDS_BALANCE`). A waiver lowers the balance like a payment (so it can unblock a member) but is not a payment: it is not in the payment history or money received, and loan fees are unchanged. `GET /members/{id}/waivers` lists them newest first (`[]` if none). Waivers are permanent (no edit or delete), work for expired memberships, give `404` for unknown or removed members, and are kept when a member is removed.
+ - Lost copies: only a `CHECKED_OUT` copy can be reported lost (`409`, `COPY_NOT_CHECKED_OUT`; `COPY_RETIRED` if already retired). The copy becomes `RETIRED` (it is not held for the reservation queue; waiting members keep waiting) and its open loan is closed (`returnedAt` set) with `lost: true` and a `replacementFee` of 15.00 (late fee 0.00). The fee is added to the member's `balance` (so it can block checkouts and is payable like late fees). The copy no longer counts towards the loan limit or overdue block.
+ - Held copies: `GET /copies/held` lists copies with status `HELD` ordered by `holdExpiresAt` (ties by copy id). Expired holds are applied first (using the `Clock` bean), so they are not listed and a chained hold appears for the next member. No held copies returns `[]`.
+ - Popular books: `start` and `end` are optional ISO dates (`yyyy-MM-dd`, UTC, both inclusive); `end` defaults to today (per the `Clock` bean) and `start` to 30 days before `end`. `start` after `end` gives `400` (`VALIDATION_FAILED`, `field` is `start`). A loan counts when its checkout time falls in the range (returned or not). Books with no loans in the range are omitted; ties are ordered by title. `reservationsWaiting` is the book's current queue size (including reservations with a copy held but not yet picked up).
+diff --git a/docs/api.md b/docs/api.md
+index b7fb2b5..d6aea5e 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -120,10 +120,10 @@ Response `201 Created`:
+ { "id": 1, "name": "Ada Lovelace", "email": "ada@example.com", "blocked": false, "balance": 0.00, "type": "STANDARD", "expiresAt": "2027-12-03T08:51:55Z" }
+ ```
+ All member responses include `type` and `expiresAt`.
+-A member whose `expiresAt` is not after the current time (per the `Clock` bean) has an expired membership: they cannot check out copies (`409`, `MEMBERSHIP_EXPIRED`) or make reservations (same code). Returns, renewals and payments still work.
++A member whose `expiresAt` is not after the current time (per the `Clock` bean) has an expired membership: they cannot check out copies (`409`, `MEMBERSHIP_EXPIRED`) or make reservations (same code). Returns, renewals, payments and waivers still work.
+ `blocked` is `true` while the member has at least one overdue copy, a `balance` of 5.00 or more, or an expired membership (see `POST /copies/{copyId}/checkout`). All member responses include it.
+ 
+-`balance` is the member's outstanding balance: the sum of the late fees and lost-copy replacement fees on their loans minus the payments they have made (see `POST /members/{memberId}/payments`). It is `0.00` for members with no fees and is not affected by loans still on loan. A removed member has no balance, but their loan records keep their fees. All member responses include it.
++`balance` is the member's outstanding balance: the sum of the late fees and lost-copy replacement fees on their loans minus the payments they have made (see `POST /members/{memberId}/payments`) and the fees waived (see `POST /members/{memberId}/waivers`). It is `0.00` for members with no fees and is not affected by loans still on loan. A removed member has no balance, but their loan records keep their fees. All member responses include it.
+ Errors: `400` validation (blank `name`, missing or invalid `email`, unknown `type` with `field` `type`); `409` email already used.
+ 
+ ### GET /members/{memberId}
+@@ -168,6 +168,28 @@ Payments are permanent: they cannot be edited or deleted. A mistake is not corre
+ 
+ List the member's payments, newest first, in the format above. No payments returns `[]`. Errors: `404` member not found.
+ 
++### POST /members/{memberId}/waivers
++
++Waive some or all of the member's outstanding fees (for example after a library closure). A waiver lowers the alance exactly as a payment would (so it can unblock a member whose balance was 5.00 or more), but it is not a payment: it never appears in the payment history and is not money received. Loan records and their fees are unchanged.
++
++Request:
++```json
++{ "amount": 0.75, "reason": "Library closed on due date" }
++```
++`amount` must be greater than 0 with at most 2 decimal places, and cannot exceed the member's current `balance`. `reason` is required, non-blank and at most 200 characters. The time is taken from the `Clock` bean. Waivers work for members with an expired membership.
++
++Response `201 Created`:
++```json
++{ "id": 1, "memberId": 1, "amount": 0.75, "reason": "Library closed on due date", "waivedAt": "2026-12-03T08:51:55Z" }
++```
++Errors: `400` validation (`VALIDATION_FAILED`: missing, zero, negative or over-precise `amount`; missing, blank or over-long `reason`); `404` member not found or removed; `409` amount larger than the balance (`WAIVER_EXCEEDS_BALANCE`, `field` is `amount`).
++
++Waivers are permanent: they cannot be edited or deleted. A mistaken waiver is not corrected in place. Removing a member does not delete their waivers.
++
++### GET /members/{memberId}/waivers
++
++List the member's waivers, newest first, in the format above. No waivers returns `[]`. Errors: `404` member not found.
++
+ ### GET /members/{memberId}/summary
+ 
+ A member's current standing, computed at request time (expired holds are applied first). Response `200 OK`:
+@@ -194,7 +216,7 @@ Response `200 OK`:
+ ```
+ Errors: `400` missing `memberId` or `loanDays` outside 1–28; `404` copy or member not found; `409` copy is already checked out or is retired, or the copy is held for another member (`COPY_HELD`, `field` is `memberId`), or the member already has their limit of copies checked out (5, 8 or 12 by `type`; `LOAN_LIMIT_REACHED`, `field` is `memberId`), or the member's membership has expired (`MEMBERSHIP_EXPIRED`, `field` is `memberId`), or the member has an overdue copy (`MEMBER_HAS_OVERDUE_COPIES`, `field` is `memberId`), or the member's balance is 5.00 or more (`MEMBER_FEE_LIMIT_REACHED`, `field` is `memberId`).
+ 
+-A member whose balance is 5.00 or more cannot check out until payments bring it below 5.00; a balance below 5.00 does not block. Returning and renewing are unaffected.
++A member whose balance is 5.00 or more cannot check out until payments or waivers bring it below 5.00; a balance below 5.00 does not block. Returning and renewing are unaffected.
+ 
+ A member with at least one overdue copy (checked out, `dueAt` before now) cannot check out more until all overdue copies are returned. Copies on loan but not yet due do not block.
+ 
+@@ -315,5 +337,6 @@ Every error response has this shape:
+ | 409 | `COPY_AVAILABLE` | Reserving a book that has an available copy |
+ | 409 | `ALREADY_RESERVED` | Member already has a reservation for the book (`field` is `memberId`) |
+ | 409 | `PAYMENT_EXCEEDS_BALANCE` | Recording a payment larger than the member's balance (`field` is `amount`) |
++| 409 | `WAIVER_EXCEEDS_BALANCE` | Waiving more than the member's balance (`field` is `amount`) |
+ | 409 | `MEMBER_HAS_OVERDUE_COPIES` | Checking out a copy to a member who has an overdue copy (`field` is `memberId`) |
+ | 409 | `MEMBER_FEE_LIMIT_REACHED` | Checking out a copy to a member whose balance is 5.00 or more (`field` is `memberId`) |
+diff --git a/src/main/java/com/example/library/LibraryController.java b/src/main/java/com/example/library/LibraryController.java
+index 71a01ca..c19023d 100644
+--- a/src/main/java/com/example/library/LibraryController.java
++++ b/src/main/java/com/example/library/LibraryController.java
+@@ -29,7 +29,8 @@ import jakarta.validation.constraints.Email;
+ import jakarta.validation.constraints.Max;
+ import jakarta.validation.constraints.Min;
+ import jakarta.validation.constraints.NotBlank;
+-import jakarta.validation.constraints.NotNull;
++import jakarta.validation.constraints.NotNull;
++import jakarta.validation.constraints.Size;
+ 
+ @RestController
+ @Transactional
+@@ -95,7 +96,7 @@ public class LibraryController {
+         return balance.compareTo(FEE_BLOCK_LIMIT) >= 0;
+     }
+ 
+-    // Recorded late fees and replacement fees minus payments received.
++    // Recorded late fees and replacement fees minus payments received and fees waived.
+     private java.math.BigDecimal balanceOf(Long memberId) {
+         java.math.BigDecimal fees = loans.findByMemberIdOrderByCheckedOutAtDescIdDesc(memberId).stream()
+                 .map(l -> l.getLateFee() == null ? null
+@@ -105,7 +106,10 @@ public class LibraryController {
+         java.math.BigDecimal paid = payments.findByMemberIdOrderByPaidAtDescIdDesc(memberId).stream()
+                 .map(Payment::getAmount)
+                 .reduce(java.math.BigDecimal.ZERO.setScale(2), java.math.BigDecimal::add);
+-        return fees.subtract(paid);
++        java.math.BigDecimal waived = waivers.findByMemberIdOrderByWaivedAtDescIdDesc(memberId).stream()
++                .map(Waiver::getAmount)
++                .reduce(java.math.BigDecimal.ZERO.setScale(2), java.math.BigDecimal::add);
++        return fees.subtract(paid).subtract(waived);
+     }
+ 
+     public record PaymentRequest(
+@@ -130,6 +134,36 @@ public class LibraryController {
+         return PaymentResponse.of(payments.save(new Payment(memberId, amount, clock.instant())));
+     }
+ 
++    public record WaiverRequest(
++            @NotNull @DecimalMin(value = "0", inclusive = false, message = "must be greater than 0") @Digits(integer = 9, fraction = 2, message = "must have at most 2 decimal places") java.math.BigDecimal amount,
++            @NotBlank @Size(max = 200, message = "must be at most 200 characters") String reason) {
++    }
++
++    public record WaiverResponse(Long id, Long memberId, java.math.BigDecimal amount, String reason,
++            Instant waivedAt) {
++        static WaiverResponse of(Waiver w) {
++            return new WaiverResponse(w.getId(), w.getMemberId(), w.getAmount(), w.getReason(), w.getWaivedAt());
++        }
++    }
++
++    @PostMapping("/members/{memberId}/waivers")
++    @ResponseStatus(HttpStatus.CREATED)
++    public WaiverResponse recordWaiver(@PathVariable Long memberId, @Valid @RequestBody WaiverRequest request) {
++        findMember(memberId);
++        java.math.BigDecimal amount = request.amount().setScale(2);
++        if (amount.compareTo(balanceOf(memberId)) > 0) {
++            throw ApiException.conflict("WAIVER_EXCEEDS_BALANCE",
++                    "Waiver of " + amount + " is larger than the balance of member " + memberId + ".", "amount");
++        }
++        return WaiverResponse.of(waivers.save(new Waiver(memberId, amount, request.reason(), clock.instant())));
++    }
++
++    @GetMapping("/members/{memberId}/waivers")
++    public List<WaiverResponse> memberWaivers(@PathVariable Long memberId) {
++        findMember(memberId);
++        return waivers.findByMemberIdOrderByWaivedAtDescIdDesc(memberId).stream().map(WaiverResponse::of).toList();
++    }
++
+     public record MemberSummary(Long memberId, long copiesOnLoan, long overdueCopies, long reservationsWaiting,
+             java.math.BigDecimal balance, long loansRemaining) {
+     }
+@@ -220,11 +254,14 @@ public class LibraryController {
+     private final LoanRepository loans;
+     private final ReservationRepository reservations;
+     private final PaymentRepository payments;
++    private final WaiverRepository waivers;
+     private final Clock clock;
+ 
+     public LibraryController(BookRepository books, CopyRepository copies, MemberRepository members,
+-            LoanRepository loans, ReservationRepository reservations, PaymentRepository payments, Clock clock) {
++            LoanRepository loans, ReservationRepository reservations, PaymentRepository payments, WaiverRepository waivers,
++            Clock clock) {
+         this.payments = payments;
++        this.waivers = waivers;
+         this.reservations = reservations;
+         this.books = books;
+         this.copies = copies;
+diff --git a/src/main/java/com/example/library/Waiver.java b/src/main/java/com/example/library/Waiver.java
+new file mode 100644
+index 0000000..90f2434
+--- /dev/null
++++ b/src/main/java/com/example/library/Waiver.java
+@@ -0,0 +1,56 @@
++package com.example.library;
++
++import java.math.BigDecimal;
++import java.time.Instant;
++
++import jakarta.persistence.Entity;
++import jakarta.persistence.GeneratedValue;
++import jakarta.persistence.GenerationType;
++import jakarta.persistence.Id;
++
++@Entity
++public class Waiver {
++
++    @Id
++    @GeneratedValue(strategy = GenerationType.IDENTITY)
++    private Long id;
++
++    // Plain id rather than a relation: the record must outlive the member.
++    private Long memberId;
++
++    private BigDecimal amount;
++
++    private String reason;
++
++    private Instant waivedAt;
++
++    protected Waiver() {
++    }
++
++    public Waiver(Long memberId, BigDecimal amount, String reason, Instant waivedAt) {
++        this.memberId = memberId;
++        this.amount = amount;
++        this.reason = reason;
++        this.waivedAt = waivedAt;
++    }
++
++    public Long getId() {
++        return id;
++    }
++
++    public Long getMemberId() {
++        return memberId;
++    }
++
++    public BigDecimal getAmount() {
++        return amount;
++    }
++
++    public String getReason() {
++        return reason;
++    }
++
++    public Instant getWaivedAt() {
++        return waivedAt;
++    }
++}
+diff --git a/src/main/java/com/example/library/WaiverRepository.java b/src/main/java/com/example/library/WaiverRepository.java
+new file mode 100644
+index 0000000..2ebe9e6
+--- /dev/null
++++ b/src/main/java/com/example/library/WaiverRepository.java
+@@ -0,0 +1,10 @@
++package com.example.library;
++
++import java.util.List;
++
++import org.springframework.data.jpa.repository.JpaRepository;
++
++public interface WaiverRepository extends JpaRepository<Waiver, Long> {
++
++    List<Waiver> findByMemberIdOrderByWaivedAtDescIdDesc(Long memberId);
++}
+diff --git a/src/test/java/com/example/library/WaiverTest.java b/src/test/java/com/example/library/WaiverTest.java
+new file mode 100644
+index 0000000..6e0dc38
+--- /dev/null
++++ b/src/test/java/com/example/library/WaiverTest.java
+@@ -0,0 +1,165 @@
++package com.example.library;
++
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import java.time.Clock;
++import java.time.Instant;
++import java.time.ZoneOffset;
++
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.boot.test.context.TestConfiguration;
++import org.springframework.context.annotation.Bean;
++import org.springframework.context.annotation.Primary;
++import org.springframework.http.MediaType;
++import org.springframework.test.annotation.DirtiesContext;
++import org.springframework.test.web.servlet.MockMvc;
++
++@SpringBootTest
++@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
++@AutoConfigureMockMvc
++class WaiverTest {
++
++    @TestConfiguration
++    static class Config {
++        @Bean
++        @Primary
++        Clock testClock() {
++            return new Clock() {
++                public java.time.ZoneId getZone() {
++                    return ZoneOffset.UTC;
++                }
++
++                public Clock withZone(java.time.ZoneId zone) {
++                    return this;
++                }
++
++                public Instant instant() {
++                    return Instant.now().plusSeconds(offsetSeconds);
++                }
++            };
++        }
++    }
++
++    static volatile long offsetSeconds;
++
++    @Autowired
++    private MockMvc mvc;
++
++    private long create(String url, String json) throws Exception {
++        var request = post(url);
++        if (!json.isEmpty()) {
++            request.contentType(MediaType.APPLICATION_JSON).content(json);
++        }
++        String body = mvc.perform(request).andExpect(status().isCreated()).andReturn().getResponse()
++                .getContentAsString();
++        return Long.parseLong(body.replaceAll(".*?\"id\":(\\d+).*", "$1"));
++    }
++
++    // Member with a balance of 0.75 (one-day loan returned four days after checkout).
++    private long memberOwing(String email) throws Exception {
++        offsetSeconds = 0;
++        long member = create("/members", "{\"name\":\"Pat\",\"email\":\"" + email + "\"}");
++        long book = create("/books", "{\"title\":\"T\",\"author\":\"A\"}");
++        long copy = create("/books/" + book + "/copies", "");
++        mvc.perform(post("/copies/" + copy + "/checkout").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"memberId\":" + member + ",\"loanDays\":1}")).andExpect(status().isOk());
++        offsetSeconds = 4L * 86400 + 5;
++        mvc.perform(post("/copies/" + copy + "/return")).andExpect(status().isOk());
++        return member;
++    }
++
++    private void waive(long member, String amount, String reason, int expected) throws Exception {
++        mvc.perform(post("/members/" + member + "/waivers").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":" + amount + ",\"reason\":" + reason + "}")).andExpect(status().is(expected));
++    }
++
++    @Test
++    void waiversReduceBalanceAreListedNewestFirstAndAreNotPayments() throws Exception {
++        long member = memberOwing("wv1@example.com");
++        waive(member, "0.25", "\"closure\"", 201);
++        offsetSeconds += 60;
++        waive(member, "0.50", "\"found\"", 201);
++        mvc.perform(get("/members/" + member)).andExpect(jsonPath("$.balance").value(0.0));
++        mvc.perform(get("/members/" + member + "/summary")).andExpect(jsonPath("$.balance").value(0.0));
++        waive(member, "0.01", "\"x\"", 409);
++
++        mvc.perform(get("/members/" + member + "/waivers")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(2))
++                .andExpect(jsonPath("$[0].amount").value(0.5))
++                .andExpect(jsonPath("$[0].reason").value("found"))
++                .andExpect(jsonPath("$[1].amount").value(0.25))
++                .andExpect(jsonPath("$[0].memberId").value(member))
++                .andExpect(jsonPath("$[0].waivedAt").exists());
++        mvc.perform(get("/members/" + member + "/payments")).andExpect(jsonPath("$.length()").value(0));
++    }
++
++    @Test
++    void waiverAndPaymentShareTheBalance() throws Exception {
++        long member = memberOwing("wv2@example.com");
++        mvc.perform(post("/members/" + member + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":0.50}")).andExpect(status().isCreated());
++        mvc.perform(post("/members/" + member + "/waivers").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":0.26,\"reason\":\"r\"}")).andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("WAIVER_EXCEEDS_BALANCE"));
++        mvc.perform(get("/members/" + member + "/waivers")).andExpect(jsonPath("$.length()").value(0));
++        waive(member, "0.25", "\"r\"", 201);
++        mvc.perform(get("/members/" + member)).andExpect(jsonPath("$.balance").value(0.0));
++    }
++
++    @Test
++    void invalidRequestsAreRejected() throws Exception {
++        long member = memberOwing("wv3@example.com");
++        waive(member, "0", "\"r\"", 400);
++        waive(member, "-1", "\"r\"", 400);
++        waive(member, "0.001", "\"r\"", 400);
++        waive(member, "0.10", "\"   \"", 400);
++        waive(member, "0.10", "null", 400);
++        waive(member, "0.10", "\"" + "a".repeat(201) + "\"", 400);
++        mvc.perform(post("/members/" + member + "/waivers").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"reason\":\"r\"}")).andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
++        waive(member, "0.10", "\"" + "a".repeat(200) + "\"", 201);
++    }
++
++    @Test
++    void unknownMemberIs404AndWaiversCannotBeChanged() throws Exception {
++        waive(9999, "1", "\"r\"", 404);
++        mvc.perform(get("/members/9999/waivers")).andExpect(status().isNotFound());
++        long member = memberOwing("wv4@example.com");
++        waive(member, "0.10", "\"r\"", 201);
++        mvc.perform(delete("/members/" + member + "/waivers/1")).andExpect(status().is4xxClientError());
++        mvc.perform(put("/members/" + member + "/waivers/1").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":1,\"reason\":\"r\"}")).andExpect(status().is4xxClientError());
++        mvc.perform(delete("/members/" + member)).andExpect(status().isNoContent());
++        mvc.perform(get("/members/" + member + "/waivers")).andExpect(status().isNotFound());
++    }
++
++    @Test
++    void waiverUnblocksMemberAndWorksWhenExpired() throws Exception {
++        offsetSeconds = 0;
++        long member = create("/members", "{\"name\":\"Lee\",\"email\":\"wv5@example.com\"}");
++        long book = create("/books", "{\"title\":\"T\",\"author\":\"A\"}");
++        long copy = create("/books/" + book + "/copies", "");
++        mvc.perform(post("/copies/" + copy + "/checkout").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"memberId\":" + member + "}")).andExpect(status().isOk());
++        mvc.perform(post("/copies/" + copy + "/lost")).andExpect(status().isOk());
++        mvc.perform(get("/members/" + member)).andExpect(jsonPath("$.balance").value(15.0))
++                .andExpect(jsonPath("$.blocked").value(true));
++        waive(member, "10.01", "\"lost copy found\"", 201);
++        mvc.perform(get("/members/" + member)).andExpect(jsonPath("$.balance").value(4.99))
++                .andExpect(jsonPath("$.blocked").value(false));
++
++        offsetSeconds = 400L * 86400;
++        mvc.perform(get("/members/" + member)).andExpect(jsonPath("$.blocked").value(true));
++        waive(member, "4.99", "\"r\"", 201);
++        offsetSeconds = 0;
++    }
++}
+\ No newline at end of file

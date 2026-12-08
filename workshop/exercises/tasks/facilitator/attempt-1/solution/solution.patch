@@ -1,0 +1,414 @@
+diff --git a/README.md b/README.md
+index d27f1ff..ca193b6 100644
+--- a/README.md
++++ b/README.md
+@@ -37,7 +37,10 @@ Data is kept in an in-memory H2 database, so it is lost when the application sto
+ - Listing tasks can be searched by text with `search` (`GET /tasks?search=docs`): only tasks whose title or description contains the text, ignoring letter case, are returned. Blank text is treated as no search; it can be combined with all other filters and sorting; no matches gives an empty list.
+ - A task can have comments: POST /tasks/{id}/comments adds one with an existing member as uthorId and non-blank 	ext of at most 1,000 characters, and GET /tasks/{id}/comments lists them oldest first, each with its creation time (from the application's Clock). An unknown task or author gives 404. Comments can be added to a DONE task (they do not change the task) and cannot be edited or deleted.
+ - A `DONE` task can be reopened with `POST /tasks/{id}/reopen`: it moves back to `TODO`, `completedAt` is cleared, and assignee, title, description and due date are kept. Reopening a task that is not `DONE` is a conflict (409 `TASK_NOT_DONE`); an unknown task gives 404. Normal rules (including the WIP limit) apply again afterwards.
+-- Referring to a task or member that does not exist gives 404.
++- A task can carry up to 10 labels (none for a new task, and for tasks that existed before labels). A label is 1 to 30 characters after trimming leading and trailing spaces, and may contain only letters, digits, spaces, dashes and underscores. Labels are compared ignoring letter case; a task never carries the same label twice, adding one it already has changes nothing, and the label keeps the spelling it was first added with. Labels can be given on creation (`labels` list on `POST /tasks`), added with `POST /tasks/{id}/labels` (`{"label": "docs"}`) and removed with `DELETE /tasks/{id}/labels/{label}` (removing a label the task does not have changes nothing). Invalid labels, or more than 10 on a task, are rejected with 400 `VALIDATION_FAILED` (`field` is `label`, or `labels` on creation) and nothing is changed. Labels of a `DONE` task cannot be changed (409 `TASK_ALREADY_DONE`); reopening keeps them. Every task response has `labels`, ordered alphabetically ignoring case (empty if none).
++- Listing tasks can be narrowed with `label` (`GET /tasks?label=docs`, ignoring letter case); it can be combined with all other filters and sorting, and an unused label gives an empty list. The `search` text also matches labels.
++- `GET /labels` is a read-only operation listing every label in use on at least one task (any status) in lower case with the number of tasks that carry it (`count`), ordered by count descending, then alphabetically.
++
+ - Every error uses the same JSON envelope, described in [docs/api.md](docs/api.md).
+ - When a task moves to `DONE`, its completion time (`completedAt`) is recorded from the application's `Clock`. Task responses include it, or `null` if the task is not done (or was done before this feature existed). Since `DONE` tasks are frozen it never changes.
+ - Creation time of a task comes from an injectable `java.time.Clock` bean.
+diff --git a/docs/api.md b/docs/api.md
+index 6e34a9d..f168967 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -123,6 +123,8 @@ Errors: `400` (blank title, unknown `priority`, `description` longer than 2,000
+ 
+ Every task response has `priority` (`LOW`, `MEDIUM` or `HIGH`); tasks that existed before priorities count as `MEDIUM`.
+ 
++Every task response has `labels`: the task's labels as an array of strings, ordered alphabetically ignoring letter case (empty if none, which includes tasks that existed before labels). `POST /tasks` accepts an optional `labels` array (see [Labels](#labels)); an invalid label or more than 10 distinct labels gives `400` `VALIDATION_FAILED` with `field` `labels` and no task is created.
++
+ Every task response has `completedAt`: the instant (from the application's clock) at which the task moved to `DONE`, or `null` if it is not done. It is set once, never changes (`DONE` tasks are frozen), and is `null` for tasks that were already `DONE` before this field existed.
+ 
+ ### GET /tasks
+@@ -133,7 +135,9 @@ Optional query parameter `overdue` (`true`) returns only overdue tasks: those wi
+ 
+ Optional query parameter `priority` (`LOW`, `MEDIUM` or `HIGH`) returns only tasks with that priority. It can be combined with all other filters; all given filters must match.
+ 
+-Optional query parameter `search` returns only tasks whose title or description contains the given text, ignoring letter case. Blank text is the same as omitting it. It can be combined with all other filters and with sorting; a search with no matches gives an empty array. Example: `GET /tasks?search=docs&status=TODO`.
++Optional query parameter `label` returns only tasks that carry that label, ignoring letter case. Blank is the same as omitting it; a label nobody uses gives an empty array. It can be combined with all other filters and with sorting.
++
++Optional query parameter `search` returns only tasks whose title, description or any label contains the given text, ignoring letter case. Blank text is the same as omitting it. It can be combined with all other filters and with sorting; a search with no matches gives an empty array. Example: `GET /tasks?search=docs&status=TODO`.
+ 
+ Optional query parameter `sort` (`dueDate`, `priority` or `createdAt`, case-insensitive) orders the result; optional `direction` (`asc` or `desc`, default `asc`) sets the direction. The default is `createdAt` ascending (oldest first). With `sort=dueDate`, tasks without a due date always come last, in either direction. `priority` orders `LOW` < `MEDIUM` < `HIGH`; ties (and equal due dates) are broken by creation time, oldest first, regardless of direction. Sorting is applied after all filters.
+ 
+@@ -297,6 +301,46 @@ Errors:
+ - `409` `TASK_IN_PROGRESS` when the task is `IN_PROGRESS` (in-progress work must have an owner).
+ - `409` `TASK_ALREADY_DONE` when the task is `DONE`.
+ 
++## Labels
++
++A task can have up to 10 labels. A label is 1 to 30 characters after trimming leading and trailing spaces and may contain only letters, digits, spaces, dashes and underscores. Labels are compared ignoring letter case; a task never has the same label twice and keeps the spelling a label was first added with.
++
++### POST /tasks/{id}/labels
++
++Add a label to a task. Adding a label the task already has changes nothing.
++
++Request:
++```json
++{ "label": "backend" }
++```
++
++Response `200 OK`: the updated task, with `"labels": ["backend"]`.
++
++Errors:
++- `400` `VALIDATION_FAILED` (`field` is `label`) missing, blank, too long, containing other characters, or the task would have more than 10 labels. Nothing is changed.
++- `404` `NOT_FOUND` task does not exist.
++- `409` `TASK_ALREADY_DONE` when the task is `DONE` (frozen).
++
++### DELETE /tasks/{id}/labels/{label}
++
++Remove a label (matched ignoring letter case). Removing a label the task does not have changes nothing.
++
++Response `200 OK`: the updated task.
++
++Errors:
++- `400` `VALIDATION_FAILED` (`field` is `label`) if the label is not a valid label.
++- `404` `NOT_FOUND` task does not exist.
++- `409` `TASK_ALREADY_DONE` when the task is `DONE` (frozen).
++
++### GET /labels
++
++Read-only list of every label in use on at least one task (tasks in all statuses), in lower case, with the number of tasks that carry it. Ordered by `count` (highest first), then alphabetically.
++
++Response `200 OK`:
++```json
++[ { "label": "backend", "count": 2 }, { "label": "docs", "count": 1 } ]
++```
++
+ ## Comments
+ 
+ ### POST /tasks/{id}/comments
+diff --git a/src/main/java/com/example/tasktracker/Task.java b/src/main/java/com/example/tasktracker/Task.java
+index ee138ea..354782f 100644
+--- a/src/main/java/com/example/tasktracker/Task.java
++++ b/src/main/java/com/example/tasktracker/Task.java
+@@ -1,8 +1,12 @@
+ package com.example.tasktracker;
+ 
+ import java.time.Instant;
++import java.util.ArrayList;
++import java.util.List;
+ 
+ import jakarta.persistence.Column;
++import jakarta.persistence.ElementCollection;
++import jakarta.persistence.FetchType;
+ import jakarta.persistence.Entity;
+ import jakarta.persistence.EnumType;
+ import jakarta.persistence.Enumerated;
+@@ -42,6 +46,9 @@ public class Task {
+ 
+     private Instant completedAt;
+ 
++    @ElementCollection(fetch = FetchType.EAGER)
++    private List<String> labels = new ArrayList<>();
++
+     protected Task() {
+     }
+ 
+@@ -62,6 +69,30 @@ public class Task {
+         return assignee != null;
+     }
+ 
++    public List<String> getLabels() {
++        return labels == null ? List.of()
++                : labels.stream().sorted(String.CASE_INSENSITIVE_ORDER.thenComparing(String::compareTo)).toList();
++    }
++
++    public boolean hasLabel(String label) {
++        return labels != null && labels.stream().anyMatch(l -> l.equalsIgnoreCase(label));
++    }
++
++    public boolean addLabel(String label) {
++        if (hasLabel(label)) {
++            return false;
++        }
++        if (labels == null) {
++            labels = new ArrayList<>();
++        }
++        labels.add(label);
++        return true;
++    }
++
++    public boolean removeLabel(String label) {
++        return labels != null && labels.removeIf(l -> l.equalsIgnoreCase(label));
++    }
++
+     public Long getId() {
+         return id;
+     }
+diff --git a/src/main/java/com/example/tasktracker/TaskTrackerController.java b/src/main/java/com/example/tasktracker/TaskTrackerController.java
+index 56eb4d1..2588987 100644
+--- a/src/main/java/com/example/tasktracker/TaskTrackerController.java
++++ b/src/main/java/com/example/tasktracker/TaskTrackerController.java
+@@ -6,11 +6,13 @@ import java.time.LocalDate;
+ import java.time.ZoneOffset;
+ import java.time.format.DateTimeParseException;
+ import java.time.temporal.ChronoUnit;
++import java.util.ArrayList;
+ import java.util.Comparator;
+ import java.util.EnumMap;
+ import java.util.HashMap;
+ import java.util.List;
+ import java.util.Map;
++import java.util.regex.Pattern;
+ 
+ import com.fasterxml.jackson.databind.JsonNode;
+ import jakarta.validation.Valid;
+@@ -50,7 +52,13 @@ public class TaskTrackerController {
+     }
+ 
+     public record CreateTaskRequest(@NotBlank String title, @Size(max = 2000) String description,
+-            Instant dueDate, TaskPriority priority) {
++            Instant dueDate, TaskPriority priority, List<String> labels) {
++    }
++
++    public record AddLabelRequest(String label) {
++    }
++
++    public record LabelCount(String label, long count) {
+     }
+ 
+     public record ChangePriorityRequest(@NotNull TaskPriority priority) {
+@@ -74,7 +82,7 @@ public class TaskTrackerController {
+ 
+     public record TaskResponse(Long id, String title, String description, TaskStatus status,
+             TaskPriority priority, Member assignee, Instant dueDate, boolean overdue, Instant createdAt,
+-            Instant completedAt) {
++            Instant completedAt, List<String> labels) {
+     }
+ 
+     public record AddCommentRequest(@NotNull Long authorId, @NotBlank @Size(max = 1000) String text) {
+@@ -102,6 +110,9 @@ public class TaskTrackerController {
+     }
+ 
+     private static final int MAX_REPORT_DAYS = 90;
++    private static final int MAX_LABELS = 10;
++    private static final int MAX_LABEL_LENGTH = 30;
++    private static final Pattern LABEL_PATTERN = Pattern.compile("[\\p{L}\\p{Nd} _-]+");
+ 
+     private final MemberRepository members;
+     private final TaskRepository tasks;
+@@ -173,7 +184,20 @@ public class TaskTrackerController {
+     @ResponseStatus(HttpStatus.CREATED)
+     public TaskResponse createTask(@Valid @RequestBody CreateTaskRequest request) {
+         requireNotPast(request.dueDate());
++        List<String> labels = new ArrayList<>();
++        if (request.labels() != null) {
++            for (String raw : request.labels()) {
++                String label = normalizeLabel(raw, "labels");
++                if (labels.stream().noneMatch(l -> l.equalsIgnoreCase(label))) {
++                    labels.add(label);
++                }
++            }
++        }
++        if (labels.size() > MAX_LABELS) {
++            throw tooManyLabels("labels");
++        }
+         Task task = new Task(request.title(), Instant.now(clock));
++        labels.forEach(task::addLabel);
+         task.setDescription(request.description());
+         task.setDueDate(request.dueDate());
+         task.setPriority(request.priority());
+@@ -188,6 +212,7 @@ public class TaskTrackerController {
+             @RequestParam(required = false) Boolean overdue,
+             @RequestParam(required = false) TaskPriority priority,
+             @RequestParam(required = false) String search,
++            @RequestParam(required = false) String label,
+             @RequestParam(required = false) String sort,
+             @RequestParam(required = false) String direction) {
+         String sortKey = sort == null ? "createdat" : sort.toLowerCase();
+@@ -229,9 +254,14 @@ public class TaskTrackerController {
+             String needle = search.toLowerCase();
+             found = found.stream()
+                     .filter(task -> task.getTitle().toLowerCase().contains(needle)
+-                            || (task.getDescription() != null && task.getDescription().toLowerCase().contains(needle)))
++                            || (task.getDescription() != null && task.getDescription().toLowerCase().contains(needle))
++                            || task.getLabels().stream().anyMatch(l -> l.toLowerCase().contains(needle)))
+                     .toList();
+         }
++        if (label != null && !label.isBlank()) {
++            String wanted = label.strip();
++            found = found.stream().filter(task -> task.hasLabel(wanted)).toList();
++        }
+         Comparator<Task> byCreation = Comparator.comparing(Task::getCreatedAt)
+                 .thenComparing(Task::getId, Comparator.nullsLast(Comparator.naturalOrder()));
+         Comparator<Task> order;
+@@ -384,7 +414,58 @@ public class TaskTrackerController {
+     private TaskResponse toResponse(Task task) {
+         return new TaskResponse(task.getId(), task.getTitle(), task.getDescription(), task.getStatus(),
+                 task.getPriority(), task.getAssignee(), task.getDueDate(), task.isOverdue(startOfToday()), task.getCreatedAt(),
+-                task.getCompletedAt());
++                task.getCompletedAt(), task.getLabels());
++    }
++
++    @GetMapping("/labels")
++    @Transactional(readOnly = true)
++    public List<LabelCount> listLabels() {
++        Map<String, Long> counts = new HashMap<>();
++        for (Task t : tasks.findAll()) {
++            for (String l : t.getLabels()) {
++                counts.merge(l.toLowerCase(), 1L, Long::sum);
++            }
++        }
++        return counts.entrySet().stream().map(e -> new LabelCount(e.getKey(), e.getValue()))
++                .sorted(Comparator.comparingLong(LabelCount::count).reversed()
++                        .thenComparing(LabelCount::label, String.CASE_INSENSITIVE_ORDER))
++                .toList();
++    }
++
++    @PostMapping("/tasks/{id}/labels")
++    public TaskResponse addLabel(@PathVariable Long id, @RequestBody AddLabelRequest request) {
++        String label = normalizeLabel(request.label(), "label");
++        Task task = findTask(id);
++        requireNotDone(task);
++        if (!task.hasLabel(label) && task.getLabels().size() >= MAX_LABELS) {
++            throw tooManyLabels("label");
++        }
++        task.addLabel(label);
++        return toResponse(task);
++    }
++
++    @DeleteMapping("/tasks/{id}/labels/{label}")
++    public TaskResponse removeLabel(@PathVariable Long id, @PathVariable String label) {
++        String normalized = normalizeLabel(label, "label");
++        Task task = findTask(id);
++        requireNotDone(task);
++        task.removeLabel(normalized);
++        return toResponse(task);
++    }
++
++    private String normalizeLabel(String raw, String field) {
++        String label = raw == null ? "" : raw.replaceAll("^ +| +$", "");
++        if (label.isEmpty() || label.length() > MAX_LABEL_LENGTH || !LABEL_PATTERN.matcher(label).matches()) {
++            throw ApiException.badRequest("VALIDATION_FAILED", "Field '" + field + "' must be 1 to "
++                    + MAX_LABEL_LENGTH + " characters (not counting leading and trailing spaces) and may contain "
++                    + "only letters, digits, spaces, dashes and underscores.", field);
++        }
++        return label;
++    }
++
++    private ApiException tooManyLabels(String field) {
++        return ApiException.badRequest("VALIDATION_FAILED",
++                "Field '" + field + "' would give the task more than " + MAX_LABELS + " labels.", field);
+     }
+ 
+     @GetMapping("/tasks/{id}")
+diff --git a/src/test/java/com/example/tasktracker/TaskTrackerApiTest.java b/src/test/java/com/example/tasktracker/TaskTrackerApiTest.java
+index 962bdc6..c5a443f 100644
+--- a/src/test/java/com/example/tasktracker/TaskTrackerApiTest.java
++++ b/src/test/java/com/example/tasktracker/TaskTrackerApiTest.java
+@@ -864,6 +864,107 @@ class TaskTrackerApiTest {
+                 .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"));
+     }
+ 
++    @Test
++    void addsAndRemovesLabels() throws Exception {
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"One\"}"))
++                .andExpect(jsonPath("$.labels", hasSize(0)));
++        mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\" Zeta \"}"))
++                .andExpect(status().isOk());
++        mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"alpha-1\"}"));
++        mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"ZETA\"}"))
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.labels", hasSize(2)))
++                .andExpect(jsonPath("$.labels[0]").value("alpha-1"))
++                .andExpect(jsonPath("$.labels[1]").value("Zeta"));
++        mvc.perform(delete("/tasks/1/labels/missing")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.labels", hasSize(2)));
++        mvc.perform(delete("/tasks/1/labels/zeta")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.labels", hasSize(1)));
++        mvc.perform(delete("/tasks/99/labels/zeta")).andExpect(status().isNotFound());
++    }
++
++    @Test
++    void rejectsInvalidLabels() throws Exception {
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"One\"}"));
++        for (String bad : new String[] {"{}", "{\"label\":\"  \"}", "{\"label\":\"a.b\"}",
++                "{\"label\":\"" + "x".repeat(31) + "\"}"}) {
++            mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON).content(bad))
++                    .andExpect(status().isBadRequest())
++                    .andExpect(jsonPath("$.field").value("label"));
++        }
++        mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"label\":\"" + "x".repeat(30) + "\"}")).andExpect(status().isOk());
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                        .content("{\"title\":\"Two\",\"labels\":[\"ok\",\"bad!\"]}"))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.field").value("labels"));
++        mvc.perform(get("/tasks")).andExpect(jsonPath("$", hasSize(1)));
++    }
++
++    @Test
++    void limitsLabelsPerTask() throws Exception {
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"title\":\"One\",\"labels\":[\"a\",\"A\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\"]}"))
++                .andExpect(status().isCreated())
++                .andExpect(jsonPath("$.labels", hasSize(9)));
++        mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"j\"}"))
++                .andExpect(jsonPath("$.labels", hasSize(10)));
++        mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"J\"}"))
++                .andExpect(status().isOk());
++        mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"k\"}"))
++                .andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.field").value("label"));
++        mvc.perform(get("/tasks/1")).andExpect(jsonPath("$.labels", hasSize(10)));
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"title\":\"Two\",\"labels\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\",\"j\",\"k\"]}"))
++                .andExpect(status().isBadRequest());
++    }
++
++    @Test
++    void doneTasksKeepLabelsFrozenUntilReopened() throws Exception {
++        mvc.perform(post("/members").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"name\":\"Ada\",\"email\":\"ada@example.com\"}"));
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"title\":\"One\",\"labels\":[\"docs\"]}"));
++        mvc.perform(put("/tasks/1/assignee").contentType(MediaType.APPLICATION_JSON).content("{\"memberId\":1}"));
++        mvc.perform(put("/tasks/1/status").contentType(MediaType.APPLICATION_JSON).content("{\"status\":\"DONE\"}"));
++        mvc.perform(post("/tasks/1/labels").contentType(MediaType.APPLICATION_JSON).content("{\"label\":\"x\"}"))
++                .andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("TASK_ALREADY_DONE"));
++        mvc.perform(delete("/tasks/1/labels/docs")).andExpect(status().isConflict());
++        mvc.perform(post("/tasks/1/reopen")).andExpect(jsonPath("$.labels[0]").value("docs"));
++    }
++
++    @Test
++    void filtersAndSearchesByLabel() throws Exception {
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"title\":\"One\",\"labels\":[\"Backend\",\"urgent\"],\"priority\":\"HIGH\"}"));
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"title\":\"Two\",\"labels\":[\"backend\"]}"));
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"Three\"}"));
++        mvc.perform(get("/tasks?label=BACKEND")).andExpect(jsonPath("$", hasSize(2)));
++        mvc.perform(get("/tasks?label=backend&priority=HIGH")).andExpect(jsonPath("$", hasSize(1)))
++                .andExpect(jsonPath("$[0].title").value("One"));
++        mvc.perform(get("/tasks?label=backend&sort=createdAt&direction=desc"))
++                .andExpect(jsonPath("$[0].title").value("Two"));
++        mvc.perform(get("/tasks?label=unused")).andExpect(jsonPath("$", hasSize(0)));
++        mvc.perform(get("/tasks?search=URGE")).andExpect(jsonPath("$", hasSize(1)));
++    }
++
++    @Test
++    void listsLabelsWithCounts() throws Exception {
++        mvc.perform(get("/labels")).andExpect(status().isOk()).andExpect(jsonPath("$", hasSize(0)));
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"title\":\"One\",\"labels\":[\"Docs\",\"b\"]}"));
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"title\":\"Two\",\"labels\":[\"docs\",\"a\"]}"));
++        mvc.perform(get("/labels"))
++                .andExpect(jsonPath("$", hasSize(3)))
++                .andExpect(jsonPath("$[0].label").value("docs"))
++                .andExpect(jsonPath("$[0].count").value(2))
++                .andExpect(jsonPath("$[1].label").value("a"))
++                .andExpect(jsonPath("$[2].label").value("b"));
++    }
+     private void setCompletedAt(Long id, Instant at) {
+         Task task = taskRepository.findById(id).orElseThrow();
+         task.setCompletedAt(at);

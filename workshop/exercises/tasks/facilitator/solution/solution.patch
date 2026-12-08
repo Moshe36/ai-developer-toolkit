@@ -1,0 +1,226 @@
+diff --git a/README.md b/README.md
+index d27f1ff..f9fea07 100644
+--- a/README.md
++++ b/README.md
+@@ -2,7 +2,7 @@
+ 
+ A small backend for tracking tasks and the people who work on them. Clients talk to it with JSON over HTTP.
+ 
+-- **Members** have a name and an email address. You can create, list and fetch them, and change a member's name or email.
++- **Members** have a name and an email address. You can create, list and fetch them, change a member's name or email, and hand over all of a member's open tasks to a colleague.
+ - **Comments** let members discuss a task without changing it; they can be added and listed.
+ - **Tasks** have a title, an optional description, a status (`TODO`, `IN_PROGRESS` or `DONE`) and an optional assignee (a member). You can create, list and fetch tasks, change a task's title and status and assign or unassign a task, and set or remove a due date.
+ 
+@@ -38,6 +38,7 @@ Data is kept in an in-memory H2 database, so it is lost when the application sto
+ - A task can have comments: POST /tasks/{id}/comments adds one with an existing member as uthorId and non-blank 	ext of at most 1,000 characters, and GET /tasks/{id}/comments lists them oldest first, each with its creation time (from the application's Clock). An unknown task or author gives 404. Comments can be added to a DONE task (they do not change the task) and cannot be edited or deleted.
+ - A `DONE` task can be reopened with `POST /tasks/{id}/reopen`: it moves back to `TODO`, `completedAt` is cleared, and assignee, title, description and due date are kept. Reopening a task that is not `DONE` is a conflict (409 `TASK_NOT_DONE`); an unknown task gives 404. Normal rules (including the WIP limit) apply again afterwards.
+ - Referring to a task or member that does not exist gives 404.
++- `POST /members/{id}/handover` with `{ "toMemberId": 2 }` moves all `TODO` and `IN_PROGRESS` tasks of member `{id}` to the other member in one step; `DONE` tasks stay. Moved tasks keep everything but the assignee. The receiving member must be a different, existing member (400 `VALIDATION_FAILED` / 404). Moved `IN_PROGRESS` tasks count toward the receiving member's WIP limit together with their current ones; if that would exceed it, nothing is moved (409 `WIP_LIMIT_REACHED`). The handover is all or nothing; with no open tasks it succeeds with `movedCount` 0. The response has `fromMemberId`, `toMemberId`, `movedCount` and `taskIds`.
+ - Every error uses the same JSON envelope, described in [docs/api.md](docs/api.md).
+ - When a task moves to `DONE`, its completion time (`completedAt`) is recorded from the application's `Clock`. Task responses include it, or `null` if the task is not done (or was done before this feature existed). Since `DONE` tasks are frozen it never changes.
+ - Creation time of a task comes from an injectable `java.time.Clock` bean.
+diff --git a/docs/api.md b/docs/api.md
+index 6e34a9d..9c99d5d 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -95,6 +95,25 @@ Errors:
+ - `400` `VALIDATION_FAILED` (`field` is `wipLimit`) missing, not a whole number, or outside 1 to 20.
+ - `404` `NOT_FOUND` member does not exist.
+ 
++### POST /members/{id}/handover
++
++Hand over all open work of a member (`{id}`, the member giving up the tasks) to another member. Every `TODO` and `IN_PROGRESS` task of the first member is assigned to `toMemberId`; `DONE` tasks stay where they are. Moved tasks keep their status, title, description, priority and due date; only the assignee changes. The `IN_PROGRESS` tasks count toward the receiving member's `wipLimit` together with the tasks they already have in progress. The handover is all or nothing: if it would exceed the limit, nothing is moved. A member without open tasks gives `200` with `movedCount` 0.
++
++Request:
++```json
++{ "toMemberId": 2 }
++```
++
++Response `200 OK`: `taskIds` lists the moved tasks in ascending id order.
++```json
++{ "fromMemberId": 1, "toMemberId": 2, "movedCount": 3, "taskIds": [4, 7, 9] }
++```
++
++Errors:
++- `400` `VALIDATION_FAILED` (`field` is `toMemberId`) missing, or the same member as `{id}`.
++- `404` `NOT_FOUND` member `{id}` does not exist, or the receiving member does not exist (`field` is `toMemberId`).
++- `409` `WIP_LIMIT_REACHED` (`field` is `toMemberId`) the receiving member would have more tasks `IN_PROGRESS` than their `wipLimit`.
++
+ ## Tasks
+ 
+ ### POST /tasks
+diff --git a/src/main/java/com/example/tasktracker/TaskRepository.java b/src/main/java/com/example/tasktracker/TaskRepository.java
+index 7182a80..de01635 100644
+--- a/src/main/java/com/example/tasktracker/TaskRepository.java
++++ b/src/main/java/com/example/tasktracker/TaskRepository.java
+@@ -16,5 +16,7 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
+ 
+     List<Task> findByAssigneeIdAndStatus(Long assigneeId, TaskStatus status);
+ 
++    List<Task> findByAssigneeIdAndStatusInOrderByIdAsc(Long assigneeId, java.util.Collection<TaskStatus> statuses);
++
+     long countByAssigneeIdAndStatus(Long assigneeId, TaskStatus status);
+ }
+diff --git a/src/main/java/com/example/tasktracker/TaskTrackerController.java b/src/main/java/com/example/tasktracker/TaskTrackerController.java
+index 56eb4d1..a28dd3c 100644
+--- a/src/main/java/com/example/tasktracker/TaskTrackerController.java
++++ b/src/main/java/com/example/tasktracker/TaskTrackerController.java
+@@ -72,6 +72,12 @@ public class TaskTrackerController {
+     public record AssignRequest(@NotNull Long memberId) {
+     }
+ 
++    public record HandoverRequest(@NotNull Long toMemberId) {
++    }
++
++    public record HandoverResponse(Long fromMemberId, Long toMemberId, int movedCount, List<Long> taskIds) {
++    }
++
+     public record TaskResponse(Long id, String title, String description, TaskStatus status,
+             TaskPriority priority, Member assignee, Instant dueDate, boolean overdue, Instant createdAt,
+             Instant completedAt) {
+@@ -169,6 +175,29 @@ public class TaskTrackerController {
+         return member;
+     }
+ 
++    @PostMapping("/members/{id}/handover")
++    public HandoverResponse handOver(@PathVariable Long id, @Valid @RequestBody HandoverRequest request) {
++        Member from = members.findById(id).orElseThrow(() -> ApiException.notFound("Member", id, null));
++        Member to = members.findById(request.toMemberId())
++                .orElseThrow(() -> ApiException.notFound("Member", request.toMemberId(), "toMemberId"));
++        if (from.getId().equals(to.getId())) {
++            throw ApiException.badRequest("VALIDATION_FAILED",
++                    "Field 'toMemberId' must be a different member than the one giving up the tasks.", "toMemberId");
++        }
++        List<Task> open = tasks.findByAssigneeIdAndStatusInOrderByIdAsc(from.getId(),
++                List.of(TaskStatus.TODO, TaskStatus.IN_PROGRESS));
++        long incoming = open.stream().filter(task -> task.getStatus() == TaskStatus.IN_PROGRESS).count();
++        if (incoming > 0 && tasks.countByAssigneeIdAndStatus(to.getId(), TaskStatus.IN_PROGRESS)
++                + incoming > to.getWipLimit()) {
++            throw ApiException.conflict("WIP_LIMIT_REACHED",
++                    "Member " + to.getId() + " cannot take over " + incoming + " tasks in progress without exceeding "
++                            + to.getWipLimit() + " tasks in progress.",
++                    "toMemberId");
++        }
++        open.forEach(task -> task.setAssignee(to));
++        return new HandoverResponse(from.getId(), to.getId(), open.size(), open.stream().map(Task::getId).toList());
++    }
++
+     @PostMapping("/tasks")
+     @ResponseStatus(HttpStatus.CREATED)
+     public TaskResponse createTask(@Valid @RequestBody CreateTaskRequest request) {
+diff --git a/src/test/java/com/example/tasktracker/TaskTrackerApiTest.java b/src/test/java/com/example/tasktracker/TaskTrackerApiTest.java
+index 962bdc6..d5e11d5 100644
+--- a/src/test/java/com/example/tasktracker/TaskTrackerApiTest.java
++++ b/src/test/java/com/example/tasktracker/TaskTrackerApiTest.java
+@@ -864,6 +864,111 @@ class TaskTrackerApiTest {
+                 .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"));
+     }
+ 
++    private void addAssignedTask(String title, int memberId, String status) throws Exception {
++        mvc.perform(post("/tasks").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"title\":\"" + title + "\",\"description\":\"d\",\"priority\":\"HIGH\"}"));
++        long id = taskRepository.count();
++        json(put("/tasks/" + id + "/assignee"), "{\"memberId\":" + memberId + "}");
++        if (!status.equals("TODO")) {
++            json(put("/tasks/" + id + "/status"), "{\"status\":\"" + status + "\"}");
++        }
++    }
++
++    private org.springframework.test.web.servlet.ResultActions handover(int from, String body) throws Exception {
++        return mvc.perform(post("/members/" + from + "/handover").contentType(MediaType.APPLICATION_JSON)
++                .content(body));
++    }
++
++    @Test
++    void handsOverOpenTasksToAnotherMember() throws Exception {
++        addMember("ada");
++        addMember("bob");
++        addAssignedTask("A1", 1, "TODO");
++        addAssignedTask("A2", 1, "IN_PROGRESS");
++        addAssignedTask("A3", 1, "DONE");
++        addAssignedTask("B1", 2, "TODO");
++        addAssignedTask("A4", 1, "TODO");
++
++        handover(1, "{\"toMemberId\":2}")
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.fromMemberId").value(1))
++                .andExpect(jsonPath("$.toMemberId").value(2))
++                .andExpect(jsonPath("$.movedCount").value(3))
++                .andExpect(jsonPath("$.taskIds[0]").value(1))
++                .andExpect(jsonPath("$.taskIds[1]").value(2))
++                .andExpect(jsonPath("$.taskIds[2]").value(5));
++
++        mvc.perform(get("/tasks?assigneeId=1")).andExpect(jsonPath("$", hasSize(1)))
++                .andExpect(jsonPath("$[0].status").value("DONE"));
++        mvc.perform(get("/tasks?assigneeId=2")).andExpect(jsonPath("$", hasSize(4)));
++        mvc.perform(get("/tasks/2")).andExpect(jsonPath("$.status").value("IN_PROGRESS"))
++                .andExpect(jsonPath("$.title").value("A2"))
++                .andExpect(jsonPath("$.description").value("d"))
++                .andExpect(jsonPath("$.priority").value("HIGH"))
++                .andExpect(jsonPath("$.assignee.id").value(2));
++    }
++
++    @Test
++    void handoverWithoutOpenTasksMovesNothing() throws Exception {
++        addMember("ada");
++        addMember("bob");
++        addAssignedTask("A1", 1, "DONE");
++        handover(1, "{\"toMemberId\":2}")
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.movedCount").value(0))
++                .andExpect(jsonPath("$.taskIds", hasSize(0)));
++        mvc.perform(get("/tasks?assigneeId=1")).andExpect(jsonPath("$", hasSize(1)));
++    }
++
++    @Test
++    void handoverCountsInProgressTasksAgainstWipLimit() throws Exception {
++        addMember("ada");
++        addMember("bob");
++        wip(2, "{\"wipLimit\":3}", 200);
++        addAssignedTask("A1", 1, "IN_PROGRESS");
++        addAssignedTask("A2", 1, "IN_PROGRESS");
++        addAssignedTask("A3", 1, "TODO");
++        addAssignedTask("B1", 2, "IN_PROGRESS");
++        addAssignedTask("B2", 2, "IN_PROGRESS");
++
++        handover(1, "{\"toMemberId\":2}")
++                .andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("WIP_LIMIT_REACHED"));
++        mvc.perform(get("/tasks?assigneeId=1")).andExpect(jsonPath("$", hasSize(3)));
++        mvc.perform(get("/tasks?assigneeId=2")).andExpect(jsonPath("$", hasSize(2)));
++
++        wip(2, "{\"wipLimit\":4}", 200);
++        handover(1, "{\"toMemberId\":2}")
++                .andExpect(status().isOk())
++                .andExpect(jsonPath("$.movedCount").value(3));
++        mvc.perform(get("/tasks?assigneeId=2")).andExpect(jsonPath("$", hasSize(5)));
++    }
++
++    @Test
++    void handoverOfOnlyTodoTasksIgnoresWipLimit() throws Exception {
++        addMember("ada");
++        addMember("bob");
++        wip(2, "{\"wipLimit\":1}", 200);
++        addAssignedTask("B1", 2, "IN_PROGRESS");
++        addAssignedTask("A1", 1, "TODO");
++        handover(1, "{\"toMemberId\":2}").andExpect(status().isOk()).andExpect(jsonPath("$.movedCount").value(1));
++    }
++
++    @Test
++    void rejectsInvalidHandovers() throws Exception {
++        addMember("ada");
++        addMember("bob");
++        addAssignedTask("A1", 1, "TODO");
++        handover(1, "{\"toMemberId\":1}").andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
++                .andExpect(jsonPath("$.field").value("toMemberId"));
++        handover(1, "{}").andExpect(status().isBadRequest());
++        handover(1, "{\"toMemberId\":9}").andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.field").value("toMemberId"));
++        handover(9, "{\"toMemberId\":1}").andExpect(status().isNotFound());
++        mvc.perform(get("/tasks?assigneeId=1")).andExpect(jsonPath("$", hasSize(1)));
++    }
++
+     private void setCompletedAt(Long id, Instant at) {
+         Task task = taskRepository.findById(id).orElseThrow();
+         task.setCompletedAt(at);
