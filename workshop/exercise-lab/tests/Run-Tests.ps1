@@ -73,6 +73,16 @@ $(if ($fastOnly) { "`$configuration.Filter.ExcludeTag = 'Slow'" })
     $startInfo.UseShellExecute = $false
     $startInfo.Environment['TEMP'] = $isolatedTemp
     $startInfo.Environment['TMP'] = $isolatedTemp
+    # Every git command otherwise spawns a detached "git maintenance" process; on this Windows setup
+    # each extra process costs seconds, which made the git-heavy files ~3x slower.
+    $gitSettings = [ordered]@{ 'maintenance.auto' = 'false'; 'gc.auto' = '0' }
+    $startInfo.Environment['GIT_CONFIG_COUNT'] = "$($gitSettings.Count)"
+    $index = 0
+    foreach ($key in $gitSettings.Keys) {
+        $startInfo.Environment["GIT_CONFIG_KEY_$index"] = $key
+        $startInfo.Environment["GIT_CONFIG_VALUE_$index"] = $gitSettings[$key]
+        $index++
+    }
     $process = [Diagnostics.Process]::Start($startInfo)
     $errorReader = $process.StandardError.ReadToEndAsync()
     $output = $process.StandardOutput.ReadToEnd() + $errorReader.GetAwaiter().GetResult()
