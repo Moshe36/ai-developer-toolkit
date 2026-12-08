@@ -154,3 +154,19 @@ Describe 'Contract port prompt' {
         $text | Should -Match 'dropped.md'
     }
 }
+
+Describe 'Get-Spike6Revision without trailers' {
+    It 'falls back to the commit position for early untrailered commits' {
+        $lab = New-TempDir
+        try {
+            $history = Join-Path $lab 'h'
+            New-Item -ItemType Directory -Path $history | Out-Null
+            Invoke-Git $history @('init', '-q', '-b', 'main')
+            foreach ($n in 0..2) { Set-Content -LiteralPath (Join-Path $history "f$n") -Value $n; Invoke-Git $history @('add', '-A'); Invoke-Git $history @('commit', '-q', '-m', "c$n") }
+            $log = @(& git -C $history log --format=%H --reverse)
+            Get-Spike6Revision -Spike6History $history -TicketId 'T02' | Should -Be $log[2]
+            { Get-Spike6Revision -Spike6History $history -TicketId 'T03' } | Should -Throw 'No Spike 6 commit for T03'
+        }
+        finally { Remove-Item -LiteralPath $lab -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}

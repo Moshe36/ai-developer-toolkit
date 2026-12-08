@@ -18,8 +18,15 @@ function Get-Spike6Revision {
         if ($parts.Count -eq 2 -and $parts[1] -match "(?m)^Ticket: $TicketId\s*$") { $parts[0] }
     }
     $matching = @($matching)
-    if ($matching.Count -ne 1) { throw "No Spike 6 commit for $TicketId" }
-    $matching[0]
+    if ($matching.Count -eq 1) { return $matching[0] }
+    if ($matching.Count -eq 0) {
+        # The earliest Spike 6 commits have no Ticket trailer; they are one commit per ticket in roadmap order.
+        $position = [int]$TicketId.Substring(1)
+        $linear = @(& git -C $Spike6History log --first-parent --reverse --format=%H)
+        $untrailered = $position -lt $linear.Count -and -not ((& git -C $Spike6History log -1 --format=%B $linear[$position]) -match '(?m)^Ticket: ')
+        if ($untrailered) { return $linear[$position] }
+    }
+    throw "No Spike 6 commit for $TicketId"
 }
 
 function Expand-RevisionSource {
