@@ -66,6 +66,31 @@ Describe 'Get-TimelineProblem' {
             for ($i = 1; $i -lt $tl.Count; $i++) { ($tl[$i].kind -eq 'event' -and $tl[$i - 1].kind -eq 'event') | Should -BeFalse }
         }
     }
+    It 'keeps the branch share between 40 and 60 percent and the rollback on the migrated area' {
+        foreach ($d in 'tasks', 'library') {
+            $tl = Get-Timeline -Domain $d
+            $ratio = @($tl | Where-Object { $_.branch }).Count / $tl.Count
+            $ratio | Should -BeGreaterOrEqual 0.4
+            $ratio | Should -BeLessOrEqual 0.6
+            ($tl | Where-Object { $_.event -eq 'migration-half-rollback' }).area | Should -Be ($tl | Where-Object { $_.event -eq 'v2-migration-start' }).area
+        }
+    }
+    It 'reports a ticket unit without ticket' {
+        $tl = @($script:FullTimeline | ForEach-Object { $_.PSObject.Copy() })
+        $tl[0].ticket = $null
+        Get-TimelineProblem -Timeline $tl | Should -Match 'no ticket'
+    }
+    It 'reports an event unit without event' {
+        $tl = @($script:FullTimeline | ForEach-Object { $_.PSObject.Copy() })
+        $e = $tl | Where-Object { $_.kind -eq 'event' -and $_.event -eq 'hotfix' } | Select-Object -First 1
+        $e.event = $null
+        Get-TimelineProblem -Timeline $tl | Should -Match '(no event|never used)'
+    }
+    It 'reports a hotfix on a branch' {
+        $tl = @($script:FullTimeline | ForEach-Object { $_.PSObject.Copy() })
+        ($tl | Where-Object { $_.event -eq 'hotfix' } | Select-Object -First 1).branch = $true
+        Get-TimelineProblem -Timeline $tl | Should -Match 'Hotfix'
+    }
     It 'reports a missing ticket' {
         $tl = @($script:FullTimeline | Where-Object { $_.ticket -ne 'T07' })
         Get-TimelineProblem -Timeline $tl | Should -Match 'T07'
@@ -105,5 +130,6 @@ Describe 'Untouched Spike 6 prompts' {
         }
     }
 }
+
 
 

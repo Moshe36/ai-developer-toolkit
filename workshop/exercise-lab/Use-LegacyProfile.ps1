@@ -23,6 +23,12 @@ function Get-Timeline {
 function Get-TimelineProblem {
     param([Parameter(Mandatory)][object[]]$Timeline)
     $units = @($Timeline)
+    foreach ($u in $units) {
+        if ($u.kind -eq 'ticket' -and -not $u.ticket) { return "Ticket unit $($u.unit) has no ticket" }
+        if ($u.kind -eq 'event' -and -not $u.event) { return "Event unit $($u.unit) has no event" }
+        if ($u.event -eq 'hotfix' -and $u.branch) { return "Hotfix unit $($u.unit) must have branch=false" }
+    }
+
     $tickets = @($units | Where-Object { $_.kind -eq 'ticket' } | ForEach-Object { $_.ticket })
     $expected = 1..24 | ForEach-Object { 'T{0:d2}' -f $_ }
     foreach ($id in $expected) {
@@ -52,4 +58,6 @@ function Get-TimelineProblem {
     }
     $null
 }
+
+
 
