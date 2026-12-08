@@ -37,12 +37,15 @@ BeforeAll {
         @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'measure-*' -ErrorAction SilentlyContinue).Count
     }
 
-    $script:StatusBefore = @(git -C $script:Repo status --porcelain)
-    $script:Score = Measure-Run -Repo $script:Repo -ChecksDir $script:ChecksDir -ExportPath $script:ExportPath
-    $script:StatusAfter = @(git -C $script:Repo status --porcelain)
 }
 
-Describe 'Measure-Run' {
+Describe 'Measure-Run' -Tag 'Slow' {
+    BeforeAll {
+        $script:StatusBefore = @(git -C $script:Repo status --porcelain)
+        $script:Score = Measure-Run -Repo $script:Repo -ChecksDir $script:ChecksDir -ExportPath $script:ExportPath
+        $script:StatusAfter = @(git -C $script:Repo status --porcelain)
+    }
+
     It 'scores a known run' {
         $Score.HiddenPassed | Should -Be 2
         $Score.HiddenTotal | Should -Be 2
@@ -151,7 +154,48 @@ Describe 'Measure-Run when Maven misbehaves' {
     }
 }
 
-Describe 'Measure-Run on code that does not compile' {
+Describe 'Maven offline-first fallback' {
+    BeforeAll {
+        function New-MavenStub {
+            param([object[]]$Results)
+            $script:StubResults = $Results
+            $script:StubModes = [Collections.Generic.List[string]]::new()
+            {
+                param($ModeArguments)
+                $script:StubModes.Add(($ModeArguments -join ' '))
+                $script:StubResults[$script:StubModes.Count - 1]
+            }
+        }
+        function New-MavenResult { param([int]$ExitCode, [string]$Log = '') [pscustomobject]@{ ExitCode = $ExitCode; Log = $Log } }
+    }
+
+    It 'runs offline first and keeps a passing offline result' {
+        $result = Invoke-MavenOfflineFirst (New-MavenStub @((New-MavenResult 0)))
+        $result.ExitCode | Should -Be 0
+        $script:StubModes | Should -Be @('-o')
+    }
+
+    It 'keeps a real test failure without retrying online' {
+        $result = Invoke-MavenOfflineFirst (New-MavenStub @((New-MavenResult 1 '[ERROR] Tests run: 3, Failures: 1')))
+        $result.ExitCode | Should -Be 1
+        $script:StubModes | Should -Be @('-o')
+    }
+
+    It 'retries online when offline fails to resolve a dependency (<Log>)' -ForEach @(
+        @{ Log = 'Cannot access central (https://repo.maven.apache.org/maven2) in offline mode and the artifact x:y:jar:1 has not been downloaded' }
+        @{ Log = '[ERROR] Could not resolve dependencies for project a:b:jar:1' }
+    ) {
+        $result = Invoke-MavenOfflineFirst (New-MavenStub @((New-MavenResult 1 $Log), (New-MavenResult 0 'ok')))
+        $result.Log | Should -Be 'ok'
+        $script:StubModes | Should -Be @('-o', '')
+    }
+
+    It 'does not retry when the resolution message comes with a zero exit code' {
+        Test-IsDependencyResolutionFailure (New-MavenResult 0 'Could not resolve something harmless') | Should -BeFalse
+    }
+}
+
+Describe 'Measure-Run on code that does not compile' -Tag 'Slow' {
     BeforeAll {
         $script:BrokenRepo = Join-Path ([IO.Path]::GetTempPath()) "brokenrun-$([guid]::NewGuid().ToString('N').Substring(0, 8))\run"
         New-Item -ItemType Directory -Path $script:BrokenRepo | Out-Null

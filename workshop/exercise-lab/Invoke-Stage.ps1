@@ -103,8 +103,12 @@ function Invoke-SeedBuild {
 
     Push-Location $WorkDir
     try {
-        $outputLines = @(& mvn -q test 2>&1 | ForEach-Object { "$_" })
-        [pscustomobject]@{ Passed = ($LASTEXITCODE -eq 0); Output = ($outputLines -join "`n") }
+        $result = Invoke-MavenOfflineFirst {
+            param($ModeArguments)
+            $outputLines = @(& mvn -q @ModeArguments test 2>&1 | ForEach-Object { "$_" })
+            [pscustomobject]@{ ExitCode = $LASTEXITCODE; Log = ($outputLines -join "`n") }
+        }
+        [pscustomobject]@{ Passed = ($result.ExitCode -eq 0); Output = $result.Log }
     }
     finally {
         Pop-Location

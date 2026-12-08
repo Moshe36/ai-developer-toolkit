@@ -39,11 +39,31 @@ function Read-LogTail {
     (@($content) | Select-Object -Last $Lines) -join "`n"
 }
 
+$script:OfflineResolutionFailurePattern = 'offline|Could not resolve|Cannot access'
+
+function Test-IsDependencyResolutionFailure {
+    param($MavenResult)
+    $MavenResult.ExitCode -ne 0 -and $MavenResult.Log -match $script:OfflineResolutionFailurePattern
+}
+
+# Offline Maven skips remote-repository checks; go online only when the local repo lacks something.
+function Invoke-MavenOfflineFirst {
+    param([Parameter(Mandatory)][scriptblock]$RunMaven)
+    $offline = & $RunMaven @('-o')
+    if (-not (Test-IsDependencyResolutionFailure $offline)) { return $offline }
+    & $RunMaven @()
+}
+
 function Invoke-Maven {
     param([string]$WorkDir, [string[]]$Arguments, [string]$PomFile)
+    Invoke-MavenOfflineFirst { param($ModeArguments) Invoke-MavenProcess -WorkDir $WorkDir -Arguments $Arguments -PomFile $PomFile -ModeArguments $ModeArguments }
+}
+
+function Invoke-MavenProcess {
+    param([string]$WorkDir, [string[]]$Arguments, [string]$PomFile, [string[]]$ModeArguments = @())
     $stdout = Join-Path $WorkDir 'mvn.out.log'
     $stderr = Join-Path $WorkDir 'mvn.err.log'
-    $mavenArguments = @('-q') + $(if ($PomFile) { @('-f', $PomFile) } else { @() }) + $Arguments
+    $mavenArguments = @('-q') + $ModeArguments + $(if ($PomFile) { @('-f', $PomFile) } else { @() }) + $Arguments
     $mvn = (Get-Command mvn -CommandType Application | Select-Object -First 1).Source
     $process = Start-Process -FilePath $mvn -ArgumentList @($mavenArguments | ForEach-Object { Format-ProcessArgument $_ }) `
         -WorkingDirectory $WorkDir -RedirectStandardOutput $stdout -RedirectStandardError $stderr -NoNewWindow -PassThru
