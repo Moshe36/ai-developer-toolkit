@@ -138,6 +138,15 @@ Describe 'New-ContractSuites' {
         $script:Launches.Count | Should -Be (1 + $script:MaxFixRounds)
     }
 
+    It 'redoes a port session whose isolation audit fails, once' {
+        $script:AuditCalls = 0
+        Mock Assert-IsolationAuditPassed { $script:AuditCalls++; if ($script:AuditCalls -eq 1) { throw 'Isolation audit failed:
+tool not in the allowlist: execute' } }
+        New-ContractSuites -Domain tasks -Spike6LabRoot $script:Spike6 -LabRoot $script:Lab -Launcher (New-PortStubLauncher) -ProofRunner (New-ProofStub) -Revisions @('T01') | Out-Null
+        $script:Launches.Count | Should -Be 2
+        $script:Launches[1].ContinueSessionId | Should -BeNullOrEmpty
+    }
+
     It 'skips revisions that are already finished' {
         $launcher = New-PortStubLauncher
         New-ContractSuites -Domain tasks -Spike6LabRoot $script:Spike6 -LabRoot $script:Lab -Launcher $launcher -ProofRunner (New-ProofStub) -Revisions $script:Revisions | Out-Null

@@ -165,6 +165,19 @@ function New-ContractRevision {
     Write-Host "$($Context.Domain) contract $Revision ($($sha.Substring(0, 7))): $(if ($ported) { "ported, $($dropped.Count) dropped" } else { 'unchanged' }), proof green"
 }
 
+# A port session that strays outside its folder is discarded and redone in a fresh session.
+function Invoke-ContractRevisionWithRetry {
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Revision)
+
+    for ($attempt = 1; ; $attempt++) {
+        try { return New-ContractRevision -Context $Context -Revision $Revision }
+        catch {
+            if ($_.Exception.Message -notlike 'Isolation audit failed*' -or $attempt -ge $script:MaxUnitAttempts) { throw }
+            Write-Host "$($Context.Domain) contract ${Revision}: $($_.Exception.Message.Split("`n")[1]); retrying in a fresh session"
+        }
+    }
+}
+
 function New-ContractSuites {
     param(
         [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
@@ -187,7 +200,7 @@ function New-ContractSuites {
 
     foreach ($revision in $Revisions) {
         if (Test-Path -LiteralPath (Join-Path $contractsDir "$revision\meta.json")) { continue }
-        New-ContractRevision -Context $context -Revision $revision
+        Invoke-ContractRevisionWithRetry -Context $context -Revision $revision
     }
 
     $entries = @($Revisions | ForEach-Object { Get-Content -LiteralPath (Join-Path $contractsDir "$_\meta.json") -Raw | ConvertFrom-Json })
