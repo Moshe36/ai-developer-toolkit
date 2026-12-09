@@ -66,6 +66,18 @@ Describe 'Get-SeedPrompt' {
         $prompt | Should -Match '8 and 10'
     }
 
+    It 'fills the optional legacy placeholders literally when given' {
+        $template = Join-Path ([IO.Path]::GetTempPath()) "seedtpl-$([guid]::NewGuid().ToString('N')).md"
+        Set-Content $template '{{DOMAIN}}|{{PACKAGE}}|{{BAD_PRACTICES}}|{{API_CONTRACT}}|{{README_CONTRACT}}'
+        $original = $script:SeedPromptTemplate
+        try {
+            $script:SeedPromptTemplate = $template
+            $prompt = Get-SeedPrompt -Domain tasks -Package 'com.x' -BadPractices 'b $1' -ApiContract 'api' -ReadmeContract 'readme'
+        }
+        finally { $script:SeedPromptTemplate = $original; Remove-Item $template }
+        $prompt.Trim() | Should -Be 'task tracker|com.x|b $1|api|readme'
+    }
+
     It 'describes the task domain with members, tasks and the three statuses' {
         $prompt = Get-SeedPrompt -Domain 'tasks'
         $prompt | Should -Match 'TODO'
@@ -130,6 +142,29 @@ Describe 'Invoke-SeedStage' {
         $fixLaunch.Title | Should -Be $script:Launches[0].Title
         $fixLaunch.Prompt | Should -Match 'MAVEN OUTPUT 1'
         Test-Path (Join-Path $seed '.git') | Should -BeTrue
+    }
+
+    It 'runs one fix round in the same session when the contract fails once after a green build' {
+        $script:ContractRuns = 0
+        $contract = {
+            param($WorkDir)
+            $script:ContractRuns++
+            [pscustomobject]@{ Passed = ($script:ContractRuns -gt 1); Output = 'CONTRACT OUTPUT'; FailedTests = @('ApiTest.createsTask') }
+        }
+        $null = Invoke-SeedStage -Domain tasks -LabRoot $script:Lab -Launcher (New-StubLauncher) -BuildRunner (New-StubBuildRunner @($true)) -ContractRunner $contract
+
+        $script:Launches.Count | Should -Be 2
+        $script:ContractRuns | Should -Be 2
+        $script:Launches[1].ContinueSessionId | Should -Be 'ses_stub'
+        $script:Launches[1].Prompt | Should -Match 'agreed API contract'
+        $script:Launches[1].Prompt | Should -Match 'ApiTest\.createsTask'
+    }
+
+    It 'shares the fix-round limit between build and contract failures' {
+        $contract = { param($WorkDir) [pscustomobject]@{ Passed = $false; Output = 'CONTRACT OUTPUT'; FailedTests = @('ApiTest.x') } }
+        { Invoke-SeedStage -Domain tasks -LabRoot $script:Lab -Launcher (New-StubLauncher) -BuildRunner (New-StubBuildRunner @($true)) -ContractRunner $contract } |
+            Should -Throw '*2 fix rounds*'
+        $script:Launches.Count | Should -Be 3
     }
 
     It 'stops after two fix rounds and leaves no commit or tag when the build stays red' {

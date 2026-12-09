@@ -23,6 +23,7 @@
 . (Join-Path $PSScriptRoot 'Budget.ps1')
 . (Join-Path $PSScriptRoot 'Test-RunIsolation.ps1')
 . (Join-Path $PSScriptRoot 'Measure-Run.ps1')
+. (Join-Path $PSScriptRoot 'Test-ApiContract.ps1')
 
 $script:DefaultLabRoot = 'C:\Users\moshemoa\exercise-lab'
 $script:SeedPromptTemplate = Join-Path $PSScriptRoot 'prompts\s0-seed.md'
@@ -80,14 +81,25 @@ function Expand-PromptTemplate {
 }
 
 function Get-SeedPrompt {
-    param([Parameter(Mandatory)][string]$Domain)
+    param(
+        [Parameter(Mandatory)][string]$Domain,
+        [string]$ApiContract,
+        [string]$ReadmeContract,
+        [string]$Package,
+        [string]$BadPractices
+    )
 
     $domainInfo = $script:SeedDomains[$Domain]
     if (-not $domainInfo) { throw "Unknown domain '$Domain'" }
-    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:SeedPromptTemplate)) -Values @{
+    $values = @{
         DOMAIN_DESCRIPTION = $domainInfo.Description
         DOMAIN             = $domainInfo.Name
     }
+    $optionalValues = @{ API_CONTRACT = $ApiContract; README_CONTRACT = $ReadmeContract; PACKAGE = $Package; BAD_PRACTICES = $BadPractices }
+    foreach ($name in $optionalValues.Keys) {
+        if ($optionalValues[$name]) { $values[$name] = $optionalValues[$name] }
+    }
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:SeedPromptTemplate)) -Values $values
 }
 
 function Get-MainClassCount {
@@ -196,12 +208,24 @@ function Get-MavenTrustEnvironment {
     @{ MAVEN_OPTS = "$env:MAVEN_OPTS -Djavax.net.ssl.trustStoreType=Windows-ROOT".Trim() }
 }
 
+# The build gate first; the API contract only runs against a green build.
+function Get-SeedCheck {
+    param([scriptblock]$BuildRunner, [scriptblock]$ContractRunner, [string]$WorkDir)
+
+    $build = & $BuildRunner -WorkDir $WorkDir
+    if (-not $build.Passed) { return [pscustomobject]@{ Passed = $false; IsContractFailure = $false; Result = $build } }
+    if (-not $ContractRunner) { return [pscustomobject]@{ Passed = $true; IsContractFailure = $false; Result = $build } }
+    $contract = & $ContractRunner -WorkDir $WorkDir
+    [pscustomobject]@{ Passed = [bool]$contract.Passed; IsContractFailure = $true; Result = $contract }
+}
+
 function Invoke-SeedStage {
     param(
         [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
         [string]$LabRoot = $script:DefaultLabRoot,
         [scriptblock]$Launcher = ${function:Invoke-CleanRun},
-        [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild}
+        [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild},
+        [scriptblock]$ContractRunner
     )
 
     $domainRoot = Join-Path $LabRoot $Domain
@@ -221,13 +245,18 @@ function Invoke-SeedStage {
         $session = Invoke-BudgetedLaunch -Launcher $Launcher -LaunchArguments $launchArguments -BudgetDir $budgetDir
 
         $fixRound = 0
-        while (-not ($build = & $BuildRunner -WorkDir $seedDir).Passed) {
+        while (-not ($check = Get-SeedCheck -BuildRunner $BuildRunner -ContractRunner $ContractRunner -WorkDir $seedDir).Passed) {
             if ($fixRound -ge $script:MaxFixRounds) {
-                throw "Seed build is still red after $($script:MaxFixRounds) fix rounds:`n$($build.Output)"
+                throw "Seed build is still red after $($script:MaxFixRounds) fix rounds:`n$($check.Result.Output)"
             }
             $fixRound++
             $fixPromptFile = Join-Path $promptDir "s0-fix-$fixRound.md"
-            Write-SeedFixPrompt -Path $fixPromptFile -BuildOutput $build.Output
+            if ($check.IsContractFailure) {
+                Write-ContractFixPrompt -Path $fixPromptFile -Result $check.Result
+            }
+            else {
+                Write-SeedFixPrompt -Path $fixPromptFile -BuildOutput $check.Result.Output
+            }
             $fixArguments = @{
                 WorkDir = $seedDir; PromptFile = $fixPromptFile; Title = $title; ExportDir = $exportDir
                 ContinueSessionId = $session.SessionId
