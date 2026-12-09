@@ -5,7 +5,7 @@ BeforeAll {
     . (Join-Path $PSScriptRoot '..\Use-LegacyProfile.ps1')
     . (Join-Path $PSScriptRoot '..\Invoke-LegacyHistory.ps1')
 
-    function Git {
+    function Read-Git {
         param([string]$Repo)
         (& git -C $Repo @args 2>$null)
     }
@@ -37,6 +37,7 @@ BeforeAll {
         $seed = Join-Path $lab 'tasks\seed'
         New-Item -ItemType Directory -Path (Join-Path $seed 'src\main\java'), (Join-Path $seed 'docs') -Force | Out-Null
         Set-Content (Join-Path $seed 'README.md') 'SEED'
+        Set-Content (Join-Path $seed 'src\main\java\Work.java') '// seed'
         Set-Content (Join-Path $seed 'docs\api.md') 'SEED API'
         Set-Content (Join-Path $seed '.gitignore') @('target/', '.tmp/')
         Save-SeedCommit -SeedDir $seed
@@ -91,6 +92,7 @@ BeforeAll {
 
 Describe 'Invoke-LegacyHistoryStage' {
     BeforeEach {
+        Mock Test-RunIsolation { [pscustomobject]@{ Passed = $true; Violations = @() } }
         $script:Launches = [System.Collections.Generic.List[object]]::new()
         $script:ContractCalls = [System.Collections.Generic.List[object]]::new()
         $script:ThrowWhen = $null
@@ -106,18 +108,18 @@ Describe 'Invoke-LegacyHistoryStage' {
     It 'grows the history with units, merges, trailers and tags' {
         Invoke-Fixture -Lab $script:Lab -Spike6 $script:Spike6 | Out-Null
 
-        $firstParent = @(Git $script:History log --first-parent --format=%H 'seed..main')
+        $firstParent = @(Read-Git $script:History log --first-parent --format=%H 'seed..main')
         $firstParent.Count | Should -Be 4
-        @(Git $script:History log --merges --format=%H 'seed..main').Count | Should -Be 2
-        foreach ($sha in @(Git $script:History rev-list 'seed..main')) {
-            $body = (Git $script:History log -1 --format=%B $sha) -join "`n"
+        @(Read-Git $script:History log --merges --format=%H 'seed..main').Count | Should -Be 2
+        foreach ($sha in @(Read-Git $script:History rev-list 'seed..main')) {
+            $body = (Read-Git $script:History log -1 --format=%B $sha) -join "`n"
             $body | Should -Match '(?m)^Unit: U0\d$'
-            $isMerge = @((Git $script:History log -1 --format=%P $sha) -split ' ').Count -gt 1
+            $isMerge = @((Read-Git $script:History log -1 --format=%P $sha) -split ' ').Count -gt 1
             if (-not $isMerge -and $body -match 'Unit: U0[14]') { $body | Should -Match '(?m)^Ticket: T0\d$' }
         }
-        @(Git $script:History tag) | Should -Contain 'seed'
-        @(Git $script:History tag) | Should -Contain 'ex-start'
-        @(Git $script:History branch --format='%(refname:short)') | Should -Be @('main')
+        @(Read-Git $script:History tag) | Should -Contain 'seed'
+        @(Read-Git $script:History tag) | Should -Contain 'ex-start'
+        @(Read-Git $script:History branch --format='%(refname:short)') | Should -Be @('main')
         Get-CommittedUnitCount -Repo $script:History -Timeline (New-FixtureTimeline) | Should -Be 4
         $units = Get-Content (Join-Path $script:Lab 'tasks\history-units.json') -Raw | ConvertFrom-Json
         $units.Count | Should -Be 4
@@ -131,10 +133,7 @@ Describe 'Invoke-LegacyHistoryStage' {
     }
 
     It 'runs a fix round in the same session before committing on a contract failure' {
-        $script:FailContractOnce = { param($head) $true }
-        $script:ContractCalls.Clear()
-        # Fail on U02 (first call after U01's single final-step call).
-        $script:CallsBeforeFail = 1
+        # The second contract call is U02's (U01 gates only its final step on the contract).
         $script:FailContractOnce = { param($head) $script:ContractCalls.Count -eq 2 }
         Invoke-Fixture -Lab $script:Lab -Spike6 $script:Spike6 | Out-Null
 
@@ -154,25 +153,25 @@ Describe 'Invoke-LegacyHistoryStage' {
 
         $units = Get-Content (Join-Path $script:Lab 'tasks\history-units.json') -Raw | ConvertFrom-Json
         $units[2].Attempts | Should -Be 2
-        $u02 = @(Git $script:History log --first-parent --format=%H 'seed..main')[2]
+        $u02 = @(Read-Git $script:History log --first-parent --format=%H 'seed..main')[2]
         @($script:Launches | Where-Object { $_.Title -eq 'tasks-s2-U03-retry-1' })[0].Head | Should -Be $u02
-        $merge = @(Git $script:History log --first-parent --format=%H 'seed..main')[1]
-        (Git $script:History merge-base "$merge^1" "$merge^2") | Should -Be $u02
-        @(Git $script:History branch --format='%(refname:short)') | Should -Be @('main')
+        $merge = @(Read-Git $script:History log --first-parent --format=%H 'seed..main')[1]
+        (Read-Git $script:History merge-base "$merge^1" "$merge^2") | Should -Be $u02
+        @(Read-Git $script:History branch --format='%(refname:short)') | Should -Be @('main')
     }
 
     It 'resumes after a stop in the middle of a branch unit' {
         $script:MaxUnitAttempts = 1
         $script:ThrowWhen = { param($r) $r.Title -like 'tasks-s2-U03*' -and $r.Prompt -match 'Step 2 of' }
         { Invoke-Fixture -Lab $script:Lab -Spike6 $script:Spike6 } | Should -Throw '*history stopped at U03*'
-        (Git $script:History branch --show-current) | Should -Match '^refactor/u03-'
+        (Read-Git $script:History branch --show-current) | Should -Match '^refactor/u03-'
 
         $script:ThrowWhen = $null
         Invoke-Fixture -Lab $script:Lab -Spike6 $script:Spike6 -Resume | Out-Null
 
-        @(Git $script:History branch --format='%(refname:short)') | Should -Be @('main')
-        @(Git $script:History log --first-parent --format=%H 'seed..main').Count | Should -Be 4
-        @(Git $script:History log --all --format=%B | Select-String '^Unit: U03').Count | Should -Be 3
+        @(Read-Git $script:History branch --format='%(refname:short)') | Should -Be @('main')
+        @(Read-Git $script:History log --first-parent --format=%H 'seed..main').Count | Should -Be 4
+        @(Read-Git $script:History log --all --format=%B | Select-String '^Unit: U03').Count | Should -Be 3
         $units = Get-Content (Join-Path $script:Lab 'tasks\history-units.json') -Raw | ConvertFrom-Json
         @($units.Unit) | Should -Be @('U01', 'U02', 'U03', 'U04')
     }

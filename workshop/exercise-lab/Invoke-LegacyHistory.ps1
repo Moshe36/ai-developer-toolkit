@@ -257,7 +257,6 @@ function Invoke-LegacyHistoryStage {
         Assert-FolderIsFree -Path $historyDir
         & git clone -q --no-hardlinks $seedDir $historyDir
         if ($LASTEXITCODE -ne 0) { throw "git clone of $seedDir failed" }
-        & git -C $historyDir fetch -q --tags
     }
     New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
     New-RunTempDirectory -WorkDir $historyDir | Out-Null
