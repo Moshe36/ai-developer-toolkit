@@ -12,3 +12,4 @@ Rules:
 - Tests that already use only HTTP stay as they are.
 - Run `mvn -q test` and keep working until it passes.
 - Do not run any git commands. Do not ask questions; nobody will answer.
+- Never stop, kill or list processes (no Stop-Process, taskkill or Get-Process); other programs on this machine are running and must not be touched. If a command seems slow, wait for it.
