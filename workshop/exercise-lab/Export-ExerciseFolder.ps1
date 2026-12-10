@@ -1,5 +1,7 @@
 # Exports one legacy exercise from a lab into the workshop/exercises layout. Dot-source after Invoke-Stage.ps1 and Use-LegacyProfile.ps1.
 
+. (Join-Path $PSScriptRoot 'Get-ComplexityReport.ps1')
+
 function New-GitBundle {
     param([Parameter(Mandatory)][string]$Repo, [Parameter(Mandatory)][string]$BundleFile)
 
@@ -15,11 +17,21 @@ function Copy-IfPresent {
     Copy-Item -LiteralPath $Source -Destination $Destination -Recurse -Force
 }
 
+function Copy-Required {
+    param([string]$Source, [string]$Destination)
+
+    if (-not (Test-Path -LiteralPath $Source)) { throw "Missing required artifact: $Source" }
+    Copy-IfPresent $Source $Destination
+}
+
+# The complexity report is computed on the ex-start clone unless the domain root already has one.
 function Export-ExerciseFolder {
     param(
         [Parameter(Mandatory)][ValidateSet('tasks', 'library')][string]$Domain,
         [string]$LabRoot = $script:DefaultLabRoot,
-        [Parameter(Mandatory)][string]$Destination
+        [Parameter(Mandatory)][string]$Destination,
+        [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild},
+        [scriptblock]$QualityRunner = ${function:Measure-StaticQuality}
     )
 
     $domainRoot = Join-Path $LabRoot $Domain
@@ -33,14 +45,20 @@ function Export-ExerciseFolder {
     $appDir = Join-Path $Destination 'app'
     Remove-FolderQuietly -Path $appDir
     New-StartClone -HistoryDir (Join-Path $domainRoot 'history') -Destination $appDir
+    $reportFile = Join-Path $domainRoot 'complexity-report.json'
+    if (-not (Test-Path -LiteralPath $reportFile)) {
+        $report = Get-ComplexityReport -Repo $appDir -BuildRunner $BuildRunner -QualityRunner $QualityRunner
+        Save-JsonFile -Path $reportFile -Value $report
+    }
     Remove-FolderQuietly -Path (Join-Path $appDir '.git')
     Remove-FolderQuietly -Path (Join-Path $appDir '.tmp')
 
-    Copy-IfPresent (Join-Path $domainRoot 'checks') (Join-Path $facilitator 'checks')
-    Copy-IfPresent (Join-Path $domainRoot 'solution') (Join-Path $facilitator 'solution')
-    Copy-IfPresent (Join-Path $domainRoot 'roadmap') (Join-Path $facilitator 'roadmap')
-    Copy-IfPresent (Join-Path $script:LegacyPromptDir "timeline-$Domain.json") (Join-Path $facilitator 'timeline.json')
-    Copy-IfPresent (Join-Path $domainRoot 'history-report.json') (Join-Path $facilitator 'history-report.json')
+    Copy-Required (Join-Path $domainRoot 'checks') (Join-Path $facilitator 'checks')
+    Copy-Required (Join-Path $domainRoot 'solution') (Join-Path $facilitator 'solution')
+    Copy-Required (Join-Path $domainRoot 'roadmap') (Join-Path $facilitator 'roadmap')
+    Copy-Required (Join-Path $script:LegacyPromptDir "timeline-$Domain.json") (Join-Path $facilitator 'timeline.json')
+    Copy-Required (Join-Path $domainRoot 'history-report.json') (Join-Path $facilitator 'history-report.json')
+    Copy-Required $reportFile (Join-Path $facilitator 'complexity-report.json')
     Copy-IfPresent (Join-Path $domainRoot 'history-units.json') (Join-Path $facilitator 'history-units.json')
     $Destination
 }

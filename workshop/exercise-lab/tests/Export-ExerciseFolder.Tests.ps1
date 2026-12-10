@@ -36,7 +36,8 @@ BeforeAll {
     $script:Verifier = Join-Path $script:Lab 'verifier'
     & git init -q $script:Verifier
     $script:Destination = Join-Path $script:Lab 'out\tasks'
-    Export-ExerciseFolder -Domain tasks -LabRoot $script:Lab -Destination $script:Destination
+    $script:Stubs = @{ BuildRunner = { param($WorkDir) [pscustomobject]@{ Passed = $true; Output = '' } }; QualityRunner = { param($SourceDirectory) [pscustomobject]@{ CpdBlocks = 0; PmdViolations = 0 } } }
+    Export-ExerciseFolder -Domain tasks -LabRoot $script:Lab -Destination $script:Destination @script:Stubs
 }
 
 AfterAll { Remove-Item $script:Lab -Recurse -Force -ErrorAction SilentlyContinue }
@@ -46,7 +47,7 @@ Describe 'Export-ExerciseFolder' {
         foreach ($relative in 'history.bundle', 'ticket.md', 'app\README.md', 'app\pom.xml', 'app\src\A.java',
             'facilitator\checks\HiddenChecksTest.java', 'facilitator\solution\solution.patch', 'facilitator\roadmap\tickets.md',
             'facilitator\roadmap\tickets-2.md', 'facilitator\timeline.json', 'facilitator\seed.bundle',
-            'facilitator\history-report.json', 'facilitator\history-units.json') {
+            'facilitator\history-report.json', 'facilitator\history-units.json', 'facilitator\complexity-report.json') {
             Test-Path (Join-Path $script:Destination $relative) | Should -BeTrue -Because $relative
         }
         (Get-Content (Join-Path $script:Destination 'ticket.md') -Raw).Trim() | Should -Be 'TICKET'
@@ -69,6 +70,16 @@ Describe 'Export-ExerciseFolder' {
     It 'bundles the seed repo and the bundle verifies' {
         & git -C $script:Verifier bundle verify (Join-Path $script:Destination 'facilitator\seed.bundle') 2>&1 | Out-Null
         $LASTEXITCODE | Should -Be 0
+    }
+
+    It 'computes the complexity report of the start repo' {
+        $report = Get-Content (Join-Path $script:Destination 'facilitator\complexity-report.json') -Raw | ConvertFrom-Json
+        $report.Commits | Should -Be 1
+    }
+
+    It 'throws when a required artifact is missing' {
+        Remove-Item (Join-Path $script:Lab 'tasks\roadmap') -Recurse -Force
+        { Export-ExerciseFolder -Domain tasks -LabRoot $script:Lab -Destination (Join-Path $script:Lab 'out2') @script:Stubs } | Should -Throw '*Missing required artifact*roadmap*'
     }
 }
 
