@@ -41,6 +41,7 @@ $script:SolutionEstimateUsd = 1.50
 $script:MinChecks = 15
 $script:MaxChecks = 25
 $script:MaxBlindReruns = 1
+$script:StrictSolution = $false
 $script:MaxTicketRules = 8
 $script:HttpRoutePattern = '\b(GET|POST|PUT|PATCH|DELETE)[ \t]+(/[^\s`''"|),;]*)'
 $script:CheckFileName = 'HiddenChecksTest.java'
@@ -1419,6 +1420,7 @@ function Invoke-SolutionStage {
             $outcome = Invoke-CheckFeedbackRounds -Context $context -Session $session -ChecksDir $checksDir
             $session = $outcome.Session
             $feedbackRounds += $outcome.Rounds
+            if ($script:StrictSolution -and $outcome.Failing.Count -gt 0) { throw "Solution fails checks: $((@($outcome.Failing | ForEach-Object Id)) -join ', ')" }
             foreach ($check in $outcome.Failing) { $dropped.Add([pscustomobject]@{ Attempt = $blindReruns; Id = $check.Id; RealName = $check.RealName; Message = $check.Message }) }
             Remove-FailingChecks -ChecksDir $checksDir -Failing $outcome.Failing
 

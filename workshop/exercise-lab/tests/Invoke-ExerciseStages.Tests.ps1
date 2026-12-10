@@ -977,4 +977,29 @@ Describe 'Invoke-SolutionStage' {
         { Invoke-StubSolutionStage } | Should -Throw '*already exists*'
         $script:Launches.Count | Should -Be 0
     }
+
+    Context 'strict solution mode' {
+        BeforeEach { $script:StrictSolution = $true }
+        AfterEach { $script:StrictSolution = $false }
+
+        It 'throws naming the failing check and leaves the checks untouched' {
+            $script:SolutionFailing = @('check_03')
+            $script:FeedbackRepairs = $false
+            $before = (Get-FileHash (Join-Path $script:ChecksDir 'HiddenChecksTest.java')).Hash, (Get-FileHash (Join-Path $script:ChecksDir 'REVEAL.md')).Hash
+
+            { Invoke-StubSolutionStage } | Should -Throw '*Solution fails checks: *check_03*'
+
+            (Get-FileHash (Join-Path $script:ChecksDir 'HiddenChecksTest.java')).Hash | Should -Be $before[0]
+            (Get-FileHash (Join-Path $script:ChecksDir 'REVEAL.md')).Hash | Should -Be $before[1]
+            Test-Path (Join-Path $script:Lab 'tasks\solution\solution.patch') | Should -BeFalse
+            @($script:Launches | Where-Object { $_.Title -like '*checks*' }).Count | Should -Be 0
+        }
+
+        It 'writes the patch and the score when every check passes' {
+            $null = Invoke-StubSolutionStage
+
+            Test-Path (Join-Path $script:Lab 'tasks\solution\solution.patch') | Should -BeTrue
+            Test-Path (Join-Path $script:Lab 'tasks\solution\solution.score.json') | Should -BeTrue
+        }
+    }
 }
