@@ -68,6 +68,7 @@ function Reset-MainTo {
     Invoke-Git $Repo switch -q -f $script:LegacyMainBranch
     Invoke-Git $Repo reset -q --hard $Commit
     Remove-NonMainBranches -Repo $Repo
+    New-RunTempDirectory -WorkDir $Repo | Out-Null
 }
 
 function Get-UnitBranchName {
@@ -123,7 +124,6 @@ function Get-UnusedSessionTitle {
 function Invoke-StepGates {
     param([hashtable]$Session, [string]$SuiteDir, [int]$Step)
     $context = $Session.Context
-    $fixRound = 0
     while ($true) {
         $build = & $context.BuildRunner -WorkDir $context.HistoryDir
         $failure = if (-not $build.Passed) { @{ Kind = 'build'; Result = $build } }
@@ -131,10 +131,11 @@ function Invoke-StepGates {
             $contract = & $context.ContractRunner -WorkDir $context.HistoryDir -SuiteDir $SuiteDir
             if (-not $contract.Passed) { @{ Kind = 'contract'; Result = $contract } }
         }
-        if (-not $failure) { return $fixRound }
-        if ($fixRound -ge $script:MaxFixRounds) { throw "$($failure.Kind) gate red after $($script:MaxFixRounds) fix rounds on step ${Step}:`n$($failure.Result.Output)" }
-        $fixRound++
-        $fixPrompt = Join-Path $context.PromptDir "s2-$($Session.Unit)-step$Step-fix-$fixRound.md"
+        if (-not $failure) { return }
+        # The cap covers the whole session, not each step.
+        if ($Session.FixRounds -ge $script:MaxFixRounds) { throw "$($failure.Kind) gate red on step $Step after $($script:MaxFixRounds) fix rounds in the session:`n$($failure.Result.Output)" }
+        $Session.FixRounds++
+        $fixPrompt = Join-Path $context.PromptDir "s2-$($Session.Unit)-step$Step-fix-$($Session.FixRounds).md"
         if ($failure.Kind -eq 'build') { Write-SeedFixPrompt -Path $fixPrompt -BuildOutput $failure.Result.Output }
         else { Write-ContractFixPrompt -Path $fixPrompt -Result $failure.Result }
         Send-SessionPrompt -Session $Session -PromptFile $fixPrompt
@@ -150,14 +151,26 @@ function Send-SessionPrompt {
     $Session.Last = $result
 }
 
-function Save-UnitCommit {
-    param([string]$Repo, [string]$Message, $Unit)
+function Save-StepSnapshot {
+    param([string]$Repo)
     Invoke-Git $Repo add -A
     & git -C $Repo diff --cached --quiet
     if ($LASTEXITCODE -eq 0) { throw 'nothing to commit: the step changed no file' }
+}
+
+# The commit-message turn is not gated, so anything it changed is dropped. Ignored files (.tmp, target) stay.
+function Clear-UnstagedChanges {
+    param([string]$Repo)
+    Invoke-Git $Repo reset -q --hard HEAD
+    Invoke-Git $Repo clean -q -fd
+}
+
+function Save-UnitCommit {
+    param([string]$Repo, [string]$Message, $Unit)
     $trailers = @('-m', "Unit: $($Unit.unit)")
     if ($Unit.kind -eq 'ticket') { $trailers = @('-m', "Unit: $($Unit.unit)`nTicket: $($Unit.ticket)") }
     Invoke-Git $Repo commit -q -m $Message @trailers
+    Clear-UnstagedChanges -Repo $Repo
     (& git -C $Repo rev-parse --short HEAD) -join ''
 }
 
@@ -174,20 +187,20 @@ function Invoke-UnitAttempt {
     $branch = if ($Unit.branch) { Get-UnitBranchName -Unit $Unit }
     if ($branch) { Invoke-Git $repo switch -q -c $branch $script:LegacyMainBranch }
 
-    $session = @{ Context = $Context; Title = $Title; Unit = $Unit.unit; Id = $null; Last = $null }
+    $session = @{ Context = $Context; Title = $Title; Unit = $Unit.unit; Id = $null; Last = $null; FixRounds = 0 }
     $firstPrompt = Join-Path $Context.PromptDir "s2-$($Unit.unit).md"
     $apiText = Get-ApiContractText -Spike6History $Context.Spike6History -Revision $contractRevision
     Write-PromptFile -Path $firstPrompt -Text (Get-UnitFirstPrompt -Unit $Unit -Persona $persona -ApiContract $apiText -Ticket $ticket)
     Send-SessionPrompt -Session $session -PromptFile $firstPrompt
 
     $commits = [System.Collections.Generic.List[string]]::new()
-    $fixRounds = 0
     $steps = [int]$Unit.steps
     for ($step = 1; $step -le $steps; $step++) {
         $isTicketFinalStep = $Unit.kind -eq 'ticket' -and $step -eq $steps
         $suiteRevision = if ($isTicketFinalStep) { $Unit.ticket } elseif ($Unit.kind -eq 'event') { $lastTicket }
         $suiteDir = if ($suiteRevision) { Get-ContractSuiteDir -LabRoot $Context.LabRoot -Domain $Context.Domain -Revision $suiteRevision }
-        $fixRounds += Invoke-StepGates -Session $session -SuiteDir $suiteDir -Step $step
+        Invoke-StepGates -Session $session -SuiteDir $suiteDir -Step $step
+        Save-StepSnapshot -Repo $repo
 
         $messagePrompt = Join-Path $Context.PromptDir "s2-$($Unit.unit)-step$step-message.md"
         Write-PromptFile -Path $messagePrompt -Text (Expand-PromptTemplate -Template (Get-LegacyTemplate 'commit-message.md') -Values @{ PERSONA = $persona.text })
@@ -212,7 +225,7 @@ function Invoke-UnitAttempt {
     Assert-IsolationAuditPassed -ExportPath $session.Last.ExportPath -AllowedRoot $repo
     [pscustomobject]@{
         Unit = $Unit.unit; Kind = $Unit.kind; Ticket = $Unit.ticket; Event = $Unit.event; Persona = $Unit.persona
-        Branch = $branch; Steps = $steps; Commits = $commits.ToArray(); FixRounds = $fixRounds; Attempts = 1
+        Branch = $branch; Steps = $steps; Commits = $commits.ToArray(); FixRounds = $session.FixRounds; Attempts = 1
         Cost = $session.Last.Cost; Minutes = $session.Last.Minutes
     }
 }
@@ -245,11 +258,13 @@ function Invoke-LegacyHistoryStage {
     $committedCount = 0
     if ($Resume -and (Test-Path -LiteralPath (Join-Path $historyDir '.git'))) {
         $last = @(Get-CompleteUnitCommits -Repo $historyDir -Timeline $Timeline) | Select-Object -Last 1
-        $committedCount = if ($last) { [int]($last.Unit -replace '\D') } else { 0 }
+        $committedCount = if ($last) { 1 + [array]::IndexOf([string[]]@($Timeline.unit), [string]$last.Unit) } else { 0 }
+        if ($last -and $committedCount -eq 0) { throw "Unit $($last.Unit) on main is not in the timeline" }
         $resetTarget = if ($last) { $last.Sha } else { (& git -C $historyDir rev-parse "$($script:SeedTag)^{commit}") -join '' }
         Reset-MainTo -Repo $historyDir -Commit $resetTarget
         if (Test-Path -LiteralPath $unitLogFile) {
-            $unitLog.AddRange([object[]]@(Get-Content -LiteralPath $unitLogFile -Raw | ConvertFrom-Json | Where-Object { [int]($_.Unit -replace '\D') -le $committedCount }))
+            $doneUnits = @($Timeline | Select-Object -First $committedCount | ForEach-Object { $_.unit })
+            $unitLog.AddRange([object[]]@(Get-Content -LiteralPath $unitLogFile -Raw | ConvertFrom-Json | Where-Object { $_.Unit -in $doneUnits }))
         }
         Write-Host "$Domain legacy history: resuming after $committedCount complete unit(s)"
     }
@@ -281,6 +296,7 @@ function Invoke-LegacyHistoryStage {
                     $entry.Attempts = $attempt
                 }
                 catch {
+                    if ($_.Exception.Message -like 'Cost budget refused*') { throw }
                     if ($attempt -ge $script:MaxUnitAttempts) { throw "history stopped at $($unit.unit): $($_.Exception.Message)" }
                     Write-Host "$Domain $($unit.unit) attempt $attempt failed, retrying with a fresh session: $($_.Exception.Message)"
                     Reset-MainTo -Repo $historyDir -Commit $startCommit
