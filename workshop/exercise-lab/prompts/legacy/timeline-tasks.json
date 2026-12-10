@@ -231,7 +231,7 @@
     "persona": "Framework fan",
     "branch": true,
     "steps": 1,
-    "area": "task list ordering"
+    "area": "task list ordering: tasks created in the same instant (or sorted with equal due dates or equal priorities) can come back in a different order from one request to the next, so users see rows swap places; make the order fully deterministic by breaking every remaining tie by id ascending"
   },
   {
     "unit": "U27",
@@ -240,7 +240,7 @@
     "persona": "Copy-paster under deadline",
     "branch": false,
     "steps": 1,
-    "area": "task list ordering"
+    "area": "task list ordering: tasks created in the same instant (or sorted with equal due dates or equal priorities) can come back in a different order from one request to the next, so users see rows swap places; make the order fully deterministic by breaking every remaining tie by id ascending"
   },
   {
     "unit": "U28",
