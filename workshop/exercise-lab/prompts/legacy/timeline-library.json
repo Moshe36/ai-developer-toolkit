@@ -24,7 +24,7 @@
     "persona": "Copy-paster under deadline",
     "branch": false,
     "steps": 2,
-    "area": "book search"
+    "area": "book listing: GET /books without a search term returns books in no guaranteed order, while search results come back ordered by id; users see books jump around, so make the plain listing ordered by id as well"
   },
   {
     "unit": "U04",
