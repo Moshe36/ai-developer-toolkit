@@ -78,7 +78,7 @@
     "persona": "Architect",
     "branch": true,
     "steps": 3,
-    "area": "task due dates"
+    "area": "task descriptions"
   },
   {
     "unit": "U10",
@@ -132,7 +132,7 @@
     "persona": "Copy-paster under deadline",
     "branch": true,
     "steps": 4,
-    "area": "member workload report"
+    "area": "task counts report"
   },
   {
     "unit": "U16",
@@ -186,7 +186,7 @@
     "persona": "Architect",
     "branch": true,
     "steps": 2,
-    "area": "task priority handling"
+    "area": "member email change"
   },
   {
     "unit": "U22",
@@ -240,7 +240,7 @@
     "persona": "Copy-paster under deadline",
     "branch": false,
     "steps": 1,
-    "area": "task search"
+    "area": "task list ordering"
   },
   {
     "unit": "U28",
@@ -285,7 +285,7 @@
     "persona": "Migrator",
     "branch": false,
     "steps": 4,
-    "area": "completed tasks report"
+    "area": "task comments"
   },
   {
     "unit": "U33",

@@ -51,7 +51,7 @@
     "persona": "Framework fan",
     "branch": false,
     "steps": 1,
-    "area": "loan due dates"
+    "area": "lending and returns of copies"
   },
   {
     "unit": "U07",
@@ -303,7 +303,7 @@
     "persona": "Framework fan",
     "branch": false,
     "steps": 2,
-    "area": "membership expiry"
+    "area": "member outstanding balance"
   },
   {
     "unit": "U35",
