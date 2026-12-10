@@ -15,6 +15,14 @@ Requirements:
 - `README.md`: what the application does in plain language, including the business rules it enforces, and how to build, test and run it.
 - `docs/api.md`: every endpoint with method, path, request and response JSON examples and status codes, plus the error envelope. It must describe the real API exactly.
 
+The API and the behaviour are already agreed and must be implemented exactly: same routes, JSON shapes, status codes and error envelope. This is the agreed API documentation:
+
+{{API_CONTRACT}}
+
+This is the agreed description of the behaviour:
+
+{{README_CONTRACT}}
+
 How we build things here. Apply many of these in every part of the application, several at a time, and do not hold back:
 
 {{BAD_PRACTICES}}

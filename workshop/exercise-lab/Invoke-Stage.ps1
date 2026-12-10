@@ -226,7 +226,8 @@ function Invoke-SeedStage {
         [string]$LabRoot = $script:DefaultLabRoot,
         [scriptblock]$Launcher = ${function:Invoke-CleanRun},
         [scriptblock]$BuildRunner = ${function:Invoke-SeedBuild},
-        [scriptblock]$ContractRunner
+        [scriptblock]$ContractRunner,
+        [string]$PromptText
     )
 
     $domainRoot = Join-Path $LabRoot $Domain
@@ -239,7 +240,7 @@ function Invoke-SeedStage {
     Assert-FolderIsFree -Path $seedDir
     New-Item -ItemType Directory -Path $promptDir -Force | Out-Null
     $seedPromptFile = Join-Path $promptDir 's0-seed.md'
-    [IO.File]::WriteAllText($seedPromptFile, (Get-SeedPrompt -Domain $Domain), [Text.UTF8Encoding]::new($false))
+    [IO.File]::WriteAllText($seedPromptFile, $(if ($PromptText) { $PromptText } else { Get-SeedPrompt -Domain $Domain }), [Text.UTF8Encoding]::new($false))
 
     $null = Invoke-WithEnvironment (Get-MavenTrustEnvironment) {
         $launchArguments = @{ WorkDir = $seedDir; PromptFile = $seedPromptFile; Title = $title; ExportDir = $exportDir }
