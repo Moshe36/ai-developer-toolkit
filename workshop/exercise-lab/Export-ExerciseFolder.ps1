@@ -50,8 +50,9 @@ function Export-ExerciseFolder {
         $report = Get-ComplexityReport -Repo $appDir -BuildRunner $BuildRunner -QualityRunner $QualityRunner
         Save-JsonFile -Path $reportFile -Value $report
     }
+    & git -C $appDir clean -fdxq
+    if ($LASTEXITCODE -ne 0) { throw "git clean failed for $appDir" }
     Remove-FolderQuietly -Path (Join-Path $appDir '.git')
-    Remove-FolderQuietly -Path (Join-Path $appDir '.tmp')
 
     Copy-Required (Join-Path $domainRoot 'checks') (Join-Path $facilitator 'checks')
     Copy-Required (Join-Path $domainRoot 'solution') (Join-Path $facilitator 'solution')

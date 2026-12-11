@@ -57,6 +57,20 @@ Describe 'Export-ExerciseFolder' {
         Test-Path (Join-Path $script:Destination 'app\.git') | Should -BeFalse
     }
 
+    It 'leaves build output out of the app folder' {
+        $destination = Join-Path $script:Lab 'out-build'
+        $reportFile = Join-Path $script:Lab 'tasks\complexity-report.json'
+        Remove-Item $reportFile -ErrorAction SilentlyContinue
+        $buildingStubs = @{
+            BuildRunner = { param($WorkDir) foreach ($dir in 'target', '.tmp') { New-Item -ItemType Directory -Path (Join-Path $WorkDir "$dir\classes") -Force | Out-Null; Set-Content (Join-Path $WorkDir "$dir\classes\A.class") 'x' }; [pscustomobject]@{ Passed = $true; Output = '' } }
+            QualityRunner = $script:Stubs.QualityRunner
+        }
+        Export-ExerciseFolder -Domain tasks -LabRoot $script:Lab -Destination $destination @buildingStubs
+        Test-Path (Join-Path $destination 'app\target') | Should -BeFalse
+        Test-Path (Join-Path $destination 'app\.tmp') | Should -BeFalse
+        Test-Path (Join-Path $destination 'app\src\A.java') | Should -BeTrue
+    }
+
     It 'bundles all refs and the bundle verifies' {
         $bundle = Join-Path $script:Destination 'history.bundle'
         & git -C $script:Verifier bundle verify $bundle 2>&1 | Out-Null
