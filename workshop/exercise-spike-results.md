@@ -490,3 +490,185 @@ the spec's question **for these two exercises**, per domain:
   one-shot gets it wrong or that the process gets it right, and it cannot say what would happen with tickets that do
   not name their touchpoints. Per D11 it makes no recommendation; what to try next is for Moshe and the builder to
   decide from this data.
+
+## Spike 7: legacy code (2026-12-08 to 2026-12-13)
+
+Spike 6 hit the ceiling on correctness (all 20 runs full marks) on small, tidy histories. Spike 7 regrows both exercises as living legacy code and repeats the Spike 6 measurement. The design is in the [spec](../docs/superpowers/specs/2026-12-08-exercise-legacy-code-spike-design.md) and the plan in [the plan](../docs/superpowers/plans/2026-12-08-exercise-legacy-code-spike.md). Same model (`github-copilot/claude-sonnet-5.5#medium`), same 5 runs per cell, same real-difference rule, same frozen one-shot and process prompts.
+
+### What changed since Spike 6
+
+- **Legacy seed.** The S0 seed prompt asks for an over-engineered, layered starting app. Tasks seed: 38 main classes, 13 packages (Spike 6: 9, 1). Library seed: 47 classes, 12 packages (Spike 6: 10, 1).
+- **Timeline instead of one ticket, one commit.** Each domain runs 38 units: the Spike 6 tickets T01-T24 in the same order, plus 14 life events (all 8 event types from spec section 5.2 at least once, for example hotfix, rollback, refactor, v2 behind a flag). A unit commits 1-4 times; about half use a feature branch merged with `--no-ff`; hotfixes land on `main`. Each domain's history has 99 commits after the seed, 18 of them merges, with `Unit:` and `Ticket:` trailers.
+- **HTTP-only contract gate.** Every commit has to pass the Spike 6 API contract for the last finished ticket (suites ported from Spike 6 revisions; tasks 17 of 25 revisions ported, library 0, 1 un-portable test dropped per tasks revision). The build must be green too. The API, JSON shapes, status codes and error envelope are identical to Spike 6.
+- **Identical inputs.** Roadmap `tickets.md` + `tickets-2.md`, exercise ticket and hidden checks are Spike 6's, verbatim. The S1, S3 and S4-checks outputs were copied in, not regenerated. Only the solution stage was re-run on the legacy code (strict mode: checks unchanged).
+- **Fixed in code:** package names and an injectable `java.time.Clock` bean.
+- **Gate retries:** 3 CI-failure rounds per session, then one fresh session per unit from the commit before the unit, then stop.
+- **Harness fixes between spikes** (the Spike 6 "Before a re-run" list, done in this branch): neutral run folder names, a tool allowlist in the audit, a run fails when the session outcome is not `succeeded`, per-check start scores, tokens in the scorer, report tables from `summary.json`, a portable scorer fixture, `FETCH_HEAD` and reflog cleared in run clones. Spike 6 and Spike 7 numbers are therefore not from the identical harness: run folder names no longer reveal the cell, and the audit is stricter (a session using a tool outside the allowlist is redone). The comparison below also differs in the code under change, so a difference cannot be put down to the harness alone.
+- **Human gates:** replaced by automated gates and a written report each (ruling R5): Moshe had said not to wait for approval.
+
+### Complexity: seed
+
+Spike 6 seed vs Spike 7 seed (`seed-complexity.md`):
+
+| Metric | Tasks S6 | Tasks S7 | Library S6 | Library S7 |
+|---|---|---|---|---|
+| Main files | 9 | 38 | 10 | 47 |
+| Main lines | 381 | 936 | 422 | 1,117 |
+| Interfaces (single-impl) | 2 (0) | 9 (2) | 3 (0) | 9 (5) |
+| Abstract classes | 0 | 2 | 0 | 2 |
+| Event listeners | 0 | 1 | 0 | 1 |
+| Aspects | 0 | 1 | 0 | 1 |
+| Mappers | 0 | 2 | 0 | 3 |
+| Config properties | 0 | 1 | 0 | 0 |
+| Packages | 1 | 13 | 1 | 12 |
+| Test methods | 2 | 29 | 2 | 27 |
+| CPD blocks | 0 | 0 | 0 | 0 |
+| PMD violations | 3 | 20 | 3 | 6 |
+
+### Complexity: `ex-start`
+
+Spike 6 `ex-start` vs Spike 7 `ex-start` (`history-complexity.md`):
+
+| Metric | Tasks S6 | Tasks S7 | Library S6 | Library S7 |
+|---|---|---|---|---|
+| Main files | 12 | 354 | 18 | 379 |
+| Main lines | 970 | 8,349 | 1,435 | 10,407 |
+| Interfaces (single-impl) | 3 (0) | 55 (30) | 6 (0) | 63 (42) |
+| Abstract classes | 0 | 5 | 0 | 6 |
+| Event listeners | 0 | 25 | 0 | 43 |
+| Aspects | 0 | 5 | 0 | 3 |
+| Custom annotations | 0 | 4 | 0 | 9 |
+| Mappers | 0 | 25 | 0 | 13 |
+| Config properties | 0 | 6 | 0 | 8 |
+| Packages | 1 | 22 | 1 | 46 |
+| Test methods | 30 | 491 | 51 | 641 |
+| CPD blocks | 1 | 0 | 0 | 5 |
+| PMD violations | 10 | 134 | 9 | 59 |
+| Commits (merges) | 24 (0) | 99 (18) | 24 (0) | 99 (18) |
+
+CPD is not higher in tasks (0 blocks): the duplication is structural (parallel v1 and v2 paths), not copied lines.
+
+### Start scores and reference solutions
+
+| Repo | Hidden checks | Notes |
+|---|---|---|
+| Tasks, untouched `ex-start` | 6 / 20 | Same six free checks as Spike 6 (07, 08, 09, 10, 11, 14) |
+| Library, untouched `ex-start` | 0 / 22 | |
+| Tasks, reference solution | 20 / 20 | 666 tests pass, coverage 99.1, PMD Δ 4, +447 / -2 lines, 23 files, $0.33 |
+| Library, reference solution | 22 / 22 | 699 tests pass, coverage 99.3, CPD Δ 3, PMD Δ 3, +1,651 / -21 lines, 45 files, $0.37 |
+
+The Spike 6 solutions were +157 / -1 lines, 5 files (tasks) and +319 / -5 lines, 6 files (library).
+
+### Results
+
+Median [min-max] over 5 runs per cell. Tables built by `Export-ReportTables` from `exercise-lab-legacy\scores\summary.json`. Wall time includes everything in the session.
+
+#### Tasks
+
+| Metric | One-shot | Process | Real difference? |
+|---|---|---|---|
+| Hidden checks passed (of 20) | 20 [20-20] | 20 [20-20] | no |
+| Tests in the repo after the run | 655 [654-655] | 666 [662-678] | **yes** |
+| Coverage of changed classes, % | 100.0 [97.5-100.0] | 100.0 [99.1-100.0] | no |
+| CPD blocks (Δ vs `ex-start`) | 0 [0-0] (Δ 0) | 0 [0-0] (Δ 0) | no |
+| PMD violations (Δ) | 135 [134-135] (Δ 1) | 138 [136-140] (Δ 4) | **yes** |
+| Lines added | 240 [219-250] | 497 [377-712] | **yes** |
+| Lines removed | 1 [0-2] | 3 [0-11] | no |
+| Files touched | 9 [8-9] | 18 [13-21] | **yes** |
+| Cost, USD | 0.140 [0.100-0.149] | 0.372 [0.286-0.652] | **yes** |
+| Wall time, min | 5.45 [3.39-5.84] | 5.55 [5.18-15.32] | no |
+| Total tokens | 503,558 [359,970-638,445] | 1,806,506 [1,048,631-3,348,622] | **yes** |
+| Output tokens | 7,787 [6,551-9,145] | 21,561 [12,978-25,700] | **yes** |
+
+#### Library
+
+| Metric | One-shot | Process | Real difference? |
+|---|---|---|---|
+| Hidden checks passed (of 22) | 22 [22-22] | 22 [22-22] | no |
+| Tests in the repo after the run | 647 [645-648] | 712 [697-724] | **yes** |
+| Coverage of changed classes, % | 94.3 [93.9-96.7] | 99.3 [98.9-99.3] | **yes** |
+| CPD blocks (Δ vs `ex-start`) | 7 [7-7] (Δ 2) | 7 [6-7] (Δ 2) | no |
+| PMD violations (Δ) | 59 [59-60] (Δ 0) | 60 [60-61] (Δ 1) | no |
+| Lines added | 496 [480-689] | 1,600 [1,470-1,720] | **yes** |
+| Lines removed | 10 [4-13] | 33 [27-38] | **yes** |
+| Files touched | 23 [18-26] | 44 [42-45] | **yes** |
+| Cost, USD | 0.217 [0.212-0.291] | 0.950 [0.836-1.544] | **yes** |
+| Wall time, min | 3.19 [2.75-4.03] | 9.06 [7.48-10.04] | **yes** |
+| Total tokens | 803,290 [647,351-1,274,135] | 4,390,509 [3,966,130-5,960,573] | **yes** |
+| Output tokens | 13,757 [11,741-16,025] | 45,895 [39,973-48,286] | **yes** |
+
+Existing tests: PASS in all 20 runs.
+
+### Spike 6 vs Spike 7
+
+Medians, one-shot / process. "x" is process divided by one-shot.
+
+| Metric | Tasks S6 | Tasks S7 | Library S6 | Library S7 |
+|---|---|---|---|---|
+| Hidden checks | 20 / 20 | 20 / 20 | 22 / 22 | 22 / 22 |
+| Cost, USD | 0.074 / 0.147 (2.0x) | 0.140 / 0.372 (2.7x) | 0.105 / 0.227 (2.2x) | 0.217 / 0.950 (4.4x) |
+| Lines added | 95 / 182 (1.9x) | 240 / 497 (2.1x) | 252 / 402 (1.6x) | 496 / 1,600 (3.2x) |
+| Files touched | 3 / 5 | 9 / 18 | 6 / 6 | 23 / 44 |
+| Wall time, min | 1.70 / 2.67 | 5.45 / 5.55 | 2.04 / 3.08 | 3.19 / 9.06 |
+| Total tokens | 183k / 610k | 504k / 1.81M | 388k / 706k | 803k / 4.39M |
+| Output tokens | 5.2k / 8.8k | 7.8k / 21.6k | 6.7k / 14.4k | 13.8k / 45.9k |
+| Coverage of changed classes, % | 97.8 / 97.8 | 100.0 / 100.0 | 99.2 / 99.5 | 94.3 / 99.3 |
+| CPD Δ | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 2 |
+| PMD Δ | 0 / 0 | 1 / 4 | 1 / 1 | 0 / 1 |
+
+Test counts are not compared across spikes: the repos differ in size (30 and 51 tests in the Spike 6 `ex-start`, 491 and 641 test methods in Spike 7) and Spike 6 counts after a run are Surefire test cases.
+
+### Audit and retry notes
+
+- **Measured runs, isolation audit:** tasks 0 redos in 10 runs. Library 2 redos (one-shot 2, wasted $0.239; process 1, wasted $1.018), $1.257 of wasted cost, counted in the total. The redone run is the one scored. Spike 6 had 0 redos.
+- **Machine restarts** killed background agents several times (history runs, the library solution session, library process-5 mid-run). All were resumed with `-Resume`, or re-run after deleting the partial folder (library process-5, export title `run-2731-retry-1`). The spend of the aborted partial attempts is not in the totals.
+- **History retries (fresh session, attempt 2 from the commit before the unit):** tasks U05 and U16 (isolation audit). Library 12 units (11 isolation-audit, e.g. paths outside the history folder, the contract folder, a non-allowlisted `execute` tool; one hotfix with nothing to fix). All passed on attempt 2. 0 CI fix rounds in both histories.
+- **Timeline fixes (data, not code):** hotfix units named no concrete defect and the session changed no file: library U03 (`6f6b4ca`) and tasks U27 (`c3047d6`) were given a concrete symptom. Before the histories, 7 event units whose area named a feature not yet delivered were repointed to an earlier ticket (ruling R11, `d2c5cbc`).
+- **Stops:** tasks U31 and library U08, U28, U37 stopped after audit failures and finished on a single `-Resume`. No unit stopped 3 times.
+- **Budget:** refusals at tasks U33 (spent $31.83 of $40.46) and library U32 (spent $39.28). Stale reservations from killed sessions (5 in tasks, 1 later in library) were removed by hand from `reservations.json`; entries have no timestamp, so the judgment was by file contents and restart time. Cap raised from $40.46 to $60 for the history, solution and measured runs by ruling R12 (Moshe said cost is ok).
+- **Contract suites:** tasks 17 of 25 revisions ported from Spike 6 and 8 unchanged; every ported revision from T09 on drops one test (`tasksDoneBeforeFeatureHaveNoCompletionTime`, it needs a DONE task with no completion time, which the HTTP API cannot produce). Library 25 suites, none needed porting.
+- **Human approval** of the seeds and histories was replaced by an automated start gate and a written judgment by the runner (ruling R5). Both start gates passed (tasks: checks 07, 08, 09, 10, 11, 14 only; library: none).
+- **Load-order trap:** `Invoke-MeasuredRuns.ps1` re-dot-sources `Invoke-Stage.ps1` and resets the default lab root to the Spike 6 lab. Order: `Invoke-Stage.ps1`, `Invoke-MeasuredRuns.ps1`, then `Use-LegacyProfile.ps1`. The one time it went wrong the stage refused because `solution.patch` existed, so nothing in Spike 6 changed.
+
+### Total cost
+
+**$55.49 of the $60 cap** (`Get-SpentCost` over all Spike 7 session exports, including failed audit attempts and the contract-suite port; the original cap of $40.46 was raised by ruling R12). It does not count the aborted partial attempts lost in restarts. Spike 6 for comparison: $9.54.
+
+| Part | Tasks | Library |
+|---|---|---|
+| Contract suites port (step 6 of Task 3) | $1.70 | $0 |
+| Seed | $0.40 | $0.46 |
+| History (38 units) | $10.92 | about $13.60 (successful attempts only; the exact total is not available) |
+| Reference solution | $0.33 | $0.37 |
+| 10 measured runs | $2.81 | $6.40 + $1.26 wasted on audit redos |
+
+The per-part figures do not sum to the total: ledger spend includes failed history attempts, the library history's missing transcript lines and the shared ledger.
+
+### Findings
+
+1. **Correctness is still at the ceiling.** All 20 measured runs scored full marks (tasks 20 / 20 in 10 runs, library 22 / 22 in 10 runs), on code with 7-29x more main files and lines than Spike 6 (tasks 354 files, library 379), 18 merges and 25-43 listeners. One-shot and process cannot be told apart on hidden checks, as in Spike 6.
+2. **Legacy code did not move correctness but it moved cost and size.** The one-shot median cost rose 1.9x (tasks, $0.074 to $0.140) and 2.1x (library, $0.105 to $0.217). The process median cost rose 2.5x (tasks, $0.147 to $0.372) and 4.2x (library, $0.227 to $0.950).
+3. **The process-to-one-shot cost ratio widened.** Tasks 2.0x to 2.7x, library 2.2x to 4.4x. Lines added: tasks 1.9x to 2.1x, library 1.6x to 3.2x. In library the process run touches 44 files against 23.
+4. **Wall time differs in library (9.06 vs 3.19 min) but not in tasks (5.55 vs 5.45; ranges overlap, one process outlier at 15.3 min).** In Spike 6 it was the other way around.
+5. **Tokens and output tokens differ in both domains by the rule.** Total tokens: tasks 3.6x, library 5.5x. In Spike 6 total tokens differed only in tasks.
+6. **Changed-code coverage separates the cells only in library:** one-shot 94.3 against process 99.3 (ranges do not overlap). In tasks both are 100. In Spike 6 the gap was 0.3 points and called meaningless; 5 points is larger, but still a single exercise.
+7. **PMD differs in tasks, not in library; CPD differs in neither.** Tasks PMD Δ is 1 (one-shot) vs 4 (process), ranges do not overlap. Library PMD Δ 0 vs 1 and CPD Δ 2 vs 2 do not. In tasks the process runs add more PMD violations, not fewer.
+8. **Process touches more files.** Process touched 2x (tasks) and 1.9x (library) as many files; line removal is higher in library (33 vs 10, real), flat in tasks (3 vs 1).
+9. **The tests sit on top of a large base.** Tests after the run: tasks 655 vs 666, library 647 vs 712 (ex-start: 491 and 641 test methods). The differences are real by the rule but are 2% (tasks) and 10% (library) of the suite.
+10. **The ticket form is unchanged, so the likely cause of the ceiling from Spike 6 finding 7 still applies.** The exercise ticket and checks are Spike 6's verbatim: the ticket still names its touchpoints. This spike changed the code the ticket lands in, not the ticket. The data cannot say what happens with a ticket that does not name its touchpoints.
+11. **Library ex-start has more duplication than the one-shot and process runs add:** CPD 5 blocks at `ex-start`; every run ends at 6-7 (Δ 2 in 9 of 10 runs, Δ 1 once). The tasks `ex-start` has 0 and no run adds any.
+
+### Known residuals
+
+- **The reference solutions saw the checks (strict mode only means the checks stayed unchanged).** They prove the checks can be passed on the legacy code, not a comparison point.
+- **Contract gate drops one test per tasks revision** (T09-T24), because the HTTP API cannot produce the state. Behaviour that only that test covered is not gated.
+- **Contract gate on intermediate ticket steps is build-only** (ruling R2): a multi-step ticket unit may carry a half-changed API between steps. It is final-step gated.
+- **Library CPD, 5 blocks at `ex-start`, and 18 merges** come from the generator, not a human, and the persona prompt asks for the over-engineered style; the history is stylised legacy. Both runners judged it "looks like real legacy" and noted that the duplication is mostly layered rather than copy-pasted.
+- **No human review of the seeds or histories** (ruling R5).
+- **The hidden checks, REVEAL.md and the tasks control characters are Spike 6's:** the tasks `REVEAL.md` Targets column is still generic, library checks still depend on one status code (17 of 22 assert 201; all 10 runs returned 201), and tasks checks 07-11 and 14 still pass with no feature.
+- **Costs omit** the aborted partial attempts lost in machine restarts, and the exact library history cost is not available (shared ledger).
+- **Harness fixes differ between spikes** (see above), so the Spike 6 vs Spike 7 columns are not the same instrument.
+- **5 runs per cell** is a small sample; outliers: tasks process-4 (15.3 min, $0.652), library process-5 ($1.544, 5.96M tokens).
+- The library `Tests in the repo` after-run count is Surefire test cases; the `ex-start` count is test methods.
+
+The spike makes no recommendation. What to try next is for Moshe and the builder to decide from this data.

@@ -1,11 +1,13 @@
-# Brownfield exercises
+﻿# Brownfield exercises
 
-Two Spring Boot exercises produced by the honest pipeline in Spike 6 ([results](../exercise-spike-results.md#spike-6-honest-pipeline-2026-12-03)):
+Four Spring Boot exercises: two produced by the honest pipeline in Spike 6 ([results](../exercise-spike-results.md#spike-6-honest-pipeline-2026-12-03)), and the same two regrown as legacy code in Spike 7 ([results](../exercise-spike-results.md#spike-7-legacy-code-2026-12-08-to-2026-12-13)). Ticket, API and hidden checks are identical in both versions:
 
 | Exercise | Folder | Ticket | Hidden checks | Start score |
 |---|---|---|---|---|
 | Task tracker | `tasks/` | Hand over a member's open work to a colleague | 20 | 6 / 20 |
 | Library | `library/` | Fee waivers for members | 22 | 0 / 22 |
+| Task tracker, legacy | `tasks-legacy/` | Same ticket, 354 main classes, 99 commits with 18 merges | 20 | 6 / 20 |
+| Library, legacy | `library-legacy/` | Same ticket, 379 main classes, 99 commits with 18 merges | 22 | 0 / 22 |
 
 The exercise design source is the guideline, section [9.1 "The exercise"](../workshop-guideline.md#1-the-exercise-next-step-blocks-most-other-items).
 
@@ -32,6 +34,17 @@ Inside `facilitator/`:
 | `seed.bundle` | The tiny seed repo the history was grown from |
 | `history-report.json` | Class, test, CPD and commit summary of the history |
 | `attempt-1/` | Discarded first ticket and checks (kept for the record; see the spike, "Tickets and checks, attempt 1") |
+
+The legacy folders (`tasks-legacy/`, `library-legacy/`) have the same shape, with these differences:
+
+- `history.bundle` has 99 commits after the seed (38 units: tickets T01-T24 plus 14 life events, 18 `--no-ff` merges) and tags `ex-start`, `history-12`, `seed`; there is no `attempt-1/`.
+- `facilitator/` also holds:
+
+| Path | Contents |
+|---|---|
+| `timeline.json` | The 38 units: ticket or life event, persona, branch or not, number of commits |
+| `complexity-report.json` | Seed and `ex-start` complexity (files, lines, interfaces, listeners, CPD, PMD) |
+| `history-units.json` | Per unit: commits, retries, cost, minutes |
 
 Note: `tasks/facilitator/attempt-1/` and `library/facilitator/attempt-1/` contain `exercise/ticket.md`, `checks/` and `solution/`. Do not hand these out either.
 
@@ -113,6 +126,10 @@ It writes `<repo>.score.json` next to the repo and returns the same object. Fiel
 | Library, untouched `ex-start` | 0 / 22 | |
 | Tasks, reference solution | 20 / 20 | Existing tests PASS, changed-code coverage 97.8 |
 | Library, reference solution | 22 / 22 | Existing tests PASS, changed-code coverage 99.2 |
+| Tasks legacy, untouched `ex-start` | 6 / 20 | Same six free checks as above |
+| Library legacy, untouched `ex-start` | 0 / 22 | |
+| Tasks legacy, reference solution | 20 / 20 | 666 tests pass, changed-code coverage 99.1 |
+| Library legacy, reference solution | 22 / 22 | 699 tests pass, changed-code coverage 99.3 |
 
 Tasks: a score of 6 out of 20 on the start code is the free baseline, not a participant result.
 
@@ -172,6 +189,25 @@ Known residuals (from the spike): run folder names revealed the cell; the tasks 
 
 Total spike cost: $9.54 of the $50 cap (tasks $4.19, library $5.36, including discarded attempts).
 
+## What we learned (Spike 7: legacy code)
+
+Same ticket, API and checks, same model, 5 runs per cell, on codebases 7-29x larger (details and tables: [results](../exercise-spike-results.md#spike-7-legacy-code-2026-12-08-to-2026-12-13)). Median over 5 runs, one-shot / process.
+
+| | Tasks legacy | Library legacy |
+|---|---|---|
+| Hidden checks | 20 / 20 in all 10 runs | 22 / 22 in all 10 runs |
+| Cost, USD | 0.140 / 0.372 | 0.217 / 0.950 |
+| Lines added | 240 / 497 | 496 / 1,600 |
+| Files touched | 9 / 18 | 23 / 44 |
+| Wall time, min | 5.45 / 5.55 (no real difference) | 3.19 / 9.06 |
+| Coverage of changed classes, % | 100 / 100 | 94.3 / 99.3 |
+
+- The ceiling is still there: all 20 runs scored full marks, as in Spike 6.
+- Cost, lines and files grew with the code; the process-to-one-shot cost ratio went from 2.0x to 2.7x (tasks) and from 2.2x to 4.4x (library).
+- CPD does not separate the cells; PMD does only in tasks.
+- The ticket still names its touchpoints, so the data says nothing about tickets that do not.
+- Spike 7 total cost: $55.49 of the $60 cap (raised from $40.46). No recommendation.
+
 ## Regenerating or re-running
 
 Harness: `workshop/exercise-lab/`. Scripts are dot-sourced libraries with functions; the header comments in each script describe its layout.
@@ -204,18 +240,20 @@ The runner skips `Invoke-CleanRun.Tests.ps1` and refuses to run it. Do not run `
 
 ### Before a re-run
 
-Harness fixes the spike listed before any new run (not a workshop recommendation):
+Harness fixes the Spike 6 report listed (not a workshop recommendation). Done in the Spike 7 branch, before the Spike 7 runs:
 
-- Neutral run folder names that do not reveal the cell.
-- A tool allowlist in the audit, not only a list of forbidden tools.
-- Fail a run whose session outcome is not `succeeded`.
-- Per-check start scores in the scorer.
-- Tokens in the scorer (today they are read from exports by hand).
-- Build the report tables from `summary.json` by script.
-- A portable scorer test fixture (tests currently depend on this machine's spike folders).
-- Clear `FETCH_HEAD` and the reflog in run clones.
-- Fix route extraction for qualified `MockMvcRequestBuilders.get(...)` and `request(HttpMethod...)` forms.
-- Restrict reads of tool spill files (the audit can list them but not limit them).
+- [x] Neutral run folder names that do not reveal the cell.
+- [x] A tool allowlist in the audit, not only a list of forbidden tools.
+- [x] Fail a run whose session outcome is not `succeeded`.
+- [x] Per-check start scores in the scorer.
+- [x] Tokens in the scorer.
+- [x] Build the report tables from `summary.json` by script (`Export-ReportTables`).
+- [x] A portable scorer test fixture.
+- [x] Clear `FETCH_HEAD` and the reflog in run clones.
+- [x] Fix route extraction for qualified `MockMvcRequestBuilders.get(...)` and `request(HttpMethod...)` forms.
+- [x] Restrict reads of tool spill files.
+
+Spike 7 setup: `Use-LegacyProfile.ps1` switches the pipeline to the legacy prompts, timeline, limits and lab root (`C:\Users\moshemoa\exercise-lab-legacy`, runs in `exercise-runs-legacy`). `Invoke-LegacyHistory.ps1` / `Invoke-LegacyStages.ps1` run the timeline (`-Resume` continues a stopped history). `Export-ExerciseFolder` writes the `*-legacy/` folders.
 
 ## Decisions and context (for a new session)
 
@@ -274,8 +312,14 @@ A new session should read, in order:
 - Generated working data lives outside the repo:
   - `C:\Users\moshemoa\exercise-lab` (also `exports\` and `scores\summary.json`).
   - `C:\Users\moshemoa\exercise-runs` (20 measured runs and `*.score.json`).
-- Run folder names (`oneshot-N` / `process-N`) leaked the cell to the model via the system prompt. Use neutral names next time.
+- Run folder names (`oneshot-N` / `process-N`) leaked the cell to the model via the system prompt in Spike 6. Spike 7 uses neutral names.
+- Spike 7: git is slow under Defender (the library history took about 14 h of wall time, with restarts).
+- Spike 7: a machine restart kills background agents. Resume a history with `-Resume`; re-run a killed measured run after deleting its partial folder; remove stale entries from `exports\reservations.json` (no timestamps; judge by restart time).
+- Spike 7 load order: dot-source `Invoke-Stage.ps1`, then `Invoke-MeasuredRuns.ps1`, then `Use-LegacyProfile.ps1`. `Invoke-MeasuredRuns.ps1` re-dot-sources `Invoke-Stage.ps1` and resets the default lab root to the Spike 6 lab; always pass `-LabRoot` too.
+- Spike 7 budget: the profile sets the cap to $40.46; Spike 7 was run with `$script:BudgetCapUsd = 60` (ruling R12).
+- Run the tests with `workshop\exercise-lab\tests\Run-Tests.ps1` (`-Fast` skips the Maven ones), not plain `Invoke-Pester`.
+- Spike 7 working data: `C:\Users\moshemoa\exercise-lab-legacy` (also `scores\`, `exports\`) and `C:\Users\moshemoa\exercise-runs-legacy`.
 
 ### Open next step
 
-Spike 6 hit the ceiling (all runs full marks), most likely because the tickets name their own touchpoints. Candidate next spike: tickets that state the rules but not where they apply, with checks derived from the code. Apply the "Before a re-run" list first. Moshe has not decided yet.
+Spike 6 and Spike 7 both hit the ceiling (all 40 runs full marks). Spike 7 changed the code, not the ticket, which still names its touchpoints. Open: tickets that state the rules but not where they apply, with checks derived from the code. The "Before a re-run" list is done. Moshe has not decided yet; the results report data only.
