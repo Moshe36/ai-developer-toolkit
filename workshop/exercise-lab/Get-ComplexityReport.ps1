@@ -44,7 +44,6 @@ function Get-ImplementedTypeNames {
 }
 
 # Approximation: counts only `class ... implements` (not enums or records) and matches interfaces by simple name.
-# Approximation: counts only `class ... implements` (not enums or records) and matches interfaces by simple name.
 function Get-SingleImplementationInterfaceCount {
     param([string[]]$Texts)
 

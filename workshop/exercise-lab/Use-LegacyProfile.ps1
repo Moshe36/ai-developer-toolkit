@@ -58,6 +58,3 @@ function Get-TimelineProblem {
     }
     $null
 }
-
-
-

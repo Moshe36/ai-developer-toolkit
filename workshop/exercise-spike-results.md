@@ -620,13 +620,13 @@ Test counts are not compared across spikes: the repos differ in size (30 and 51 
 
 ### Audit and retry notes
 
-- **Measured runs, isolation audit:** tasks 0 redos in 10 runs. Library 2 redos (one-shot 2, wasted $0.239; process 1, wasted $1.018), $1.257 of wasted cost, counted in the total. The redone run is the one scored. Spike 6 had 0 redos.
+- **Measured runs, isolation audit:** tasks 0 redos in 10 runs. Library 2 redos (one-shot run 2, wasted $0.239; process run 1, wasted $1.018), $1.257 of wasted cost, counted in the total. The redone run is the one scored. Spike 6 had 0 redos.
 - **Machine restarts** killed background agents several times (history runs, the library solution session, library process-5 mid-run). All were resumed with `-Resume`, or re-run after deleting the partial folder (library process-5, export title `run-2731-retry-1`). The spend of the aborted partial attempts is not in the totals.
 - **History retries (fresh session, attempt 2 from the commit before the unit):** tasks U05 and U16 (isolation audit). Library 12 units (11 isolation-audit, e.g. paths outside the history folder, the contract folder, a non-allowlisted `execute` tool; one hotfix with nothing to fix). All passed on attempt 2. 0 CI fix rounds in both histories.
 - **Timeline fixes (data, not code):** hotfix units named no concrete defect and the session changed no file: library U03 (`6f6b4ca`) and tasks U27 (`c3047d6`) were given a concrete symptom. Before the histories, 7 event units whose area named a feature not yet delivered were repointed to an earlier ticket (ruling R11, `d2c5cbc`).
 - **Stops:** tasks U31 and library U08, U28, U37 stopped after audit failures and finished on a single `-Resume`. No unit stopped 3 times.
 - **Budget:** refusals at tasks U33 (spent $31.83 of $40.46) and library U32 (spent $39.28). Stale reservations from killed sessions (5 in tasks, 1 later in library) were removed by hand from `reservations.json`; entries have no timestamp, so the judgment was by file contents and restart time. Cap raised from $40.46 to $60 for the history, solution and measured runs by ruling R12 (Moshe said cost is ok).
-- **Contract suites:** tasks 17 of 25 revisions ported from Spike 6 and 8 unchanged; every ported revision from T09 on drops one test (`tasksDoneBeforeFeatureHaveNoCompletionTime`, it needs a DONE task with no completion time, which the HTTP API cannot produce). Library 25 suites, none needed porting.
+- **Contract suites:** tasks 17 of 25 revisions ported from Spike 6 and 8 unchanged; every ported revision from T09 on drops one test (`tasksDoneBeforeFeatureHaveNoCompletionTime`, it needs a DONE task with no completion time, which the HTTP API cannot produce). Tasks suites T08-T13 were ported before the prompt line forbidding process control was added (proofs green on all 25 revisions). Library 25 suites, none needed porting.
 - **Human approval** of the seeds and histories was replaced by an automated start gate and a written judgment by the runner (ruling R5). Both start gates passed (tasks: checks 07, 08, 09, 10, 11, 14 only; library: none).
 - **Load-order trap:** `Invoke-MeasuredRuns.ps1` re-dot-sources `Invoke-Stage.ps1` and resets the default lab root to the Spike 6 lab. Order: `Invoke-Stage.ps1`, `Invoke-MeasuredRuns.ps1`, then `Use-LegacyProfile.ps1`. The one time it went wrong the stage refused because `solution.patch` existed, so nothing in Spike 6 changed.
 
@@ -646,7 +646,7 @@ The per-part figures do not sum to the total: ledger spend includes failed histo
 
 ### Findings
 
-1. **Correctness is still at the ceiling.** All 20 measured runs scored full marks (tasks 20 / 20 in 10 runs, library 22 / 22 in 10 runs), on code with 7-29x more main files and lines than Spike 6 (tasks 354 files, library 379), 18 merges and 25-43 listeners. One-shot and process cannot be told apart on hidden checks, as in Spike 6.
+1. **Correctness is still at the ceiling.** All 20 measured runs scored full marks (tasks 20 / 20 in 10 runs, library 22 / 22 in 10 runs), on code with 7-30x more main files and lines than Spike 6 (tasks 354 files, library 379), 18 merges and 25-43 listeners. One-shot and process cannot be told apart on hidden checks, as in Spike 6.
 2. **Legacy code did not move correctness but it moved cost and size.** The one-shot median cost rose 1.9x (tasks, $0.074 to $0.140) and 2.1x (library, $0.105 to $0.217). The process median cost rose 2.5x (tasks, $0.147 to $0.372) and 4.2x (library, $0.227 to $0.950).
 3. **The process-to-one-shot cost ratio widened.** Tasks 2.0x to 2.7x, library 2.2x to 4.4x. Lines added: tasks 1.9x to 2.1x, library 1.6x to 3.2x. In library the process run touches 44 files against 23.
 4. **Wall time differs in library (9.06 vs 3.19 min) but not in tasks (5.55 vs 5.45; ranges overlap, one process outlier at 15.3 min).** In Spike 6 it was the other way around.

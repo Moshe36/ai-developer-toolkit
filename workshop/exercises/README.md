@@ -1,4 +1,4 @@
-﻿# Brownfield exercises
+# Brownfield exercises
 
 Four Spring Boot exercises: two produced by the honest pipeline in Spike 6 ([results](../exercise-spike-results.md#spike-6-honest-pipeline-2026-12-03)), and the same two regrown as legacy code in Spike 7 ([results](../exercise-spike-results.md#spike-7-legacy-code-2026-12-08-to-2026-12-13)). Ticket, API and hidden checks are identical in both versions:
 
