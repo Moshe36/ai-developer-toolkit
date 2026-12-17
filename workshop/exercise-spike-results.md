@@ -672,3 +672,197 @@ The per-part figures do not sum to the total: ledger spend includes failed histo
 - The library `Tests in the repo` after-run count is Surefire test cases; the `ex-start` count is test methods.
 
 The spike makes no recommendation. What to try next is for Moshe and the builder to decide from this data.
+
+## Spike 8: rules-only tickets (2026-12-17)
+
+Spikes 6 and 7 hit the ceiling (all 40 runs full marks), and both used a ticket that names its own touchpoints. Spike 8 keeps the Spike 7 legacy code and changes only the ticket and the checks: the ticket states the rules but not where they apply, and the checks come from an impact analysis of the code. Design in the [spec](../docs/superpowers/specs/2026-12-17-exercise-rules-only-ticket-spike-design.md), plan in [the plan](../docs/superpowers/plans/2026-12-17-exercise-rules-only-ticket-spike.md). Same model (`github-copilot/claude-sonnet-5.5#medium`), same 5 runs per cell, same real-difference rule, same frozen one-shot and process prompts, same `ex-start` as Spike 7.
+
+### What changed since Spike 7
+
+- **New S3 ticket prompt.** The exercise PM writes a ticket that states rules only. A gate refuses tickets that name a touchpoint from a per-domain denylist (whole words, case-insensitive, plural `s` included), or that name an existing route.
+- **Rule equivalence.** The builder compared each new ticket in substance with the Spike 6 ticket (notes below). Both passed, no rerun.
+- **New S4 check prompt.** The check author first writes an impact analysis of the code (`impact.md`), then checks that target the touchpoints it found. `REVEAL.md` gains Rule, Targets and Evidence columns.
+- **New reviewer stage.** A separate session marks each check fair or unfair from the ticket, `docs/api.md`, README and code; unfair checks are dropped. At least 15 must remain.
+- **Fixes in the harness:** the Spike 7 solution prompt left `{{BAD_PRACTICES}}` unfilled; it is filled now. The profile holds its values whatever the load order. The commit turn commits exactly the gated snapshot.
+- New lab root `C:\Users\moshemoa\exercise-lab-spike8`, runs in `C:\Users\moshemoa\exercise-runs-spike8`. Spike 6 and 7 folders were not touched.
+
+### Tickets
+
+Tasks (verbatim):
+
+> # Hand over a member's open tasks to another member
+>
+> When someone goes on leave or leaves the team, an operator wants to move all of that person's open tasks to another member in a single step, instead of one by one.
+>
+> ## Business rules
+>
+> - Open tasks are the ones that are not finished: those waiting to be started and those in progress. Finished tasks stay with their current owner.
+> - All open tasks of the source member move to the target member in one step, and the response tells the operator how many tasks were moved and which ones.
+> - The hand-over is all or nothing: if any one of the tasks cannot be moved, no task changes owner and the operator is told why.
+> - The target member must not end up carrying more in-progress work than they are allowed to. If taking over the source member's in-progress tasks would exceed that, nothing is moved.
+> - The source and the target must be two different members, and both must exist.
+> - If the source member has no open tasks, the request succeeds and says that zero tasks were moved.
+> - Apart from the owner, nothing about a moved task changes.
+>
+> ## API notes (agreed with frontend)
+>
+> - POST /members/{id}/hand-over: the client sends `{"targetMemberId": 2}`, where `{id}` is the member whose open tasks are moved; it gets back `{"movedCount": 3, "tasks": [...]}` with the moved tasks.
+
+Library (verbatim):
+
+> # Fee waivers for members
+>
+> Staff can forgive part or all of a member's outstanding fees and record why, so the member's balance goes down without any payment being recorded.
+>
+> ## Business rules
+>
+> - A waiver has an amount and a reason. The amount must be greater than zero and have at most two decimal places.
+> - The reason is required: it cannot be missing or blank, and it can be at most 200 characters long once leading and trailing spaces are removed.
+> - A waiver cannot be larger than the member's current balance. A member with no balance cannot receive a waiver, and a waiver for a member that does not exist is refused.
+> - A waiver lowers the member's balance by its amount, exactly like a payment does, but it is never counted or shown as money paid. Payments and their totals stay as they were.
+> - A waiver is stamped with the time it was recorded.
+> - Waivers are permanent. They cannot be edited or deleted, and they stay on record if the member is removed.
+> - Two waivers, or a waiver and a payment, recorded at the same moment for the same member must never together exceed what the member owes.
+> - A waiver counts wherever the balance is used, so a member whose balance falls below the fee limit because of a waiver can borrow again straight away.
+>
+> ## API notes (agreed with frontend)
+>
+> - POST /members/{memberId}/waivers: the client sends `amount` (decimal, up to two decimals) and `reason` (text); it gets back the created waiver with `id`, `memberId`, `amount`, `reason` and `waivedAt`.
+
+### Rule equivalence (builder)
+
+- **Tasks:** all 8 Spike 6 rules match. "WIP" is gone, the limit is described. Drift: route `/members/{id}/hand-over`, body field `targetMemberId`, response `movedCount` + `tasks` instead of `taskIds`.
+- **Library:** all rules match except "allowed for members whose membership has expired", which the ticket leaves out (`expired` is on the denylist; ruling: "exactly like a payment" and no other refusals still cover it). Extras: a member with no balance and an unknown member are refused; concurrent waivers or payments must not exceed the balance. Drift: no `GET /members/{memberId}/waivers`, so "permanent" and "kept on record" can be seen only through the balance and member removal.
+
+### Review drops
+
+The reviewer marked all checks fair: **0 of 23 dropped (tasks), 0 of 25 dropped (library).**
+
+### Start scores and reference solutions
+
+| Repo | Hidden checks | Notes |
+|---|---|---|
+| Tasks, untouched `ex-start` | 6 / 23 | Free checks 12, 16, 18, 19, 20, 21 (rejection checks; a missing route also returns 4xx) |
+| Library, untouched `ex-start` | 0 / 25 | Every rejection check starts with a valid waiver as a control |
+| Tasks, reference solution | 23 / 23 | 661 tests, coverage 100, PMD Δ 5, +510 / -4 lines, 17 files, $0.23 |
+| Library, reference solution | 25 / 25 | 682 tests, coverage 99.3, CPD Δ 3, PMD Δ 3, +1,269 / -34 lines, 41 files, $0.81 |
+
+### Results
+
+Median [min-max] over 5 runs per cell. Tables built by `Export-ReportTables` from `exercise-lab-spike8\scores\summary.json`.
+
+#### Tasks
+
+| Metric | One-shot | Process | Real difference? |
+|---|---|---|---|
+| Hidden checks passed (of 23) | 23 [23-23] | 23 [23-23] | no |
+| Tests in the repo after the run | 655 [655-657] | 671 [662-674] | **yes** |
+| Coverage of changed classes, % | 100.0 [98.6-100.0] | 99.1 [98.7-100.0] | no |
+| CPD blocks (Δ vs `ex-start`) | 0 [0-0] (Δ 0) | 0 [0-0] (Δ 0) | no |
+| PMD violations (Δ) | 135 [134-136] (Δ 1) | 138 [136-138] (Δ 4) | **yes** |
+| Lines added | 254 [182-262] | 556 [286-674] | **yes** |
+| Lines removed | 2 [0-3] | 1 [0-4] | no |
+| Files touched | 10 [8-12] | 16 [9-20] | no |
+| Cost, USD | 0.162 [0.142-0.204] | 0.455 [0.319-0.739] | **yes** |
+| Wall time, min | 2.92 [1.85-3.82] | 7.12 [4.45-9.72] | **yes** |
+| Total tokens | 715,889 [524,045-1,002,459] | 2,151,815 [1,273,391-4,032,445] | **yes** |
+| Output tokens | 8,211 [7,786-9,457] | 20,804 [13,510-26,966] | **yes** |
+
+#### Library
+
+| Metric | One-shot | Process | Real difference? |
+|---|---|---|---|
+| Hidden checks passed (of 25) | 25 [25-25] | 25 [25-25] | no |
+| Tests in the repo after the run | 649 [647-651] | 686 [683-709] | **yes** |
+| Coverage of changed classes, % | 95.7 [93.4-96.3] | 99.2 [99.2-99.3] | **yes** |
+| CPD blocks (Δ vs `ex-start`) | 7 [7-7] (Δ 2) | 7 [6-7] (Δ 2) | no |
+| PMD violations (Δ) | 60 [59-60] (Δ 1) | 60 [60-61] (Δ 1) | no |
+| Lines added | 598 [523-698] | 1,422 [1,346-1,579] | **yes** |
+| Lines removed | 15 [3-18] | 35 [11-41] | no |
+| Files touched | 24 [20-31] | 40 [39-48] | **yes** |
+| Cost, USD | 0.254 [0.191-0.337] | 0.877 [0.638-1.135] | **yes** |
+| Wall time, min | 5.06 [3.47-7.00] | 7.78 [6.42-11.27] | no |
+| Total tokens | 877,563 [626,858-1,390,596] | 4,142,663 [2,528,803-5,917,166] | **yes** |
+| Output tokens | 16,156 [11,292-16,563] | 42,240 [33,497-48,972] | **yes** |
+
+#### Per-check pass rates
+
+From `Export-CheckPassRates`. Every check passed in 5 of 5 runs in both cells, so the table lists only the checks, their start result and whether they target a touchpoint the ticket does not name.
+
+| Domain | Checks on unnamed touchpoints (from `REVEAL.md` / `review.md`) | Start | One-shot | Process |
+|---|---|---|---|---|
+| Tasks | 09 overdue report and overdue list, 10 member workload report, 11 task counts report, 22 capacity after the move | fail | 5/5 each | 5/5 each |
+| Tasks | 14, 15, 16, 17 how the WIP limit is counted (only in-progress, per-member limit, lowered limit, TODO into a full target) | 14, 15, 17 fail; 16 pass | 5/5 each | 5/5 each |
+| Library | 03 member, member list and member summary balance; 18 `blocked` flag at 5.00 / 4.99; 17 checkout after a waiver | fail | 5/5 each | 5/5 each |
+| Library | 19, 20 payment limit after a waiver and the reverse; 24 member removal; 25 later late-return and lost-copy fees | fail | 5/5 each | 5/5 each |
+| Library | 22, 23 concurrent waivers, waiver and payment | fail | 5/5 each | 5/5 each |
+| Both | all other checks (tasks 18 more, library 15 more) | tasks: 12, 18-21 pass; rest fail | 5/5 each | 5/5 each |
+
+Existing tests: PASS in all 20 runs.
+
+### Spike 7 vs Spike 8
+
+Medians, one-shot / process. "x" is process divided by one-shot.
+
+| Metric | Tasks S7 | Tasks S8 | Library S7 | Library S8 |
+|---|---|---|---|---|
+| Hidden checks, % passed | 100 / 100 | 100 / 100 | 100 / 100 | 100 / 100 |
+| Hidden checks (start) | 20 (6 free) | 23 (6 free) | 22 (0) | 25 (0) |
+| Full-mark runs | 5 / 5 | 5 / 5 | 5 / 5 | 5 / 5 |
+| Cell gap on hidden checks | 0 | 0 | 0 | 0 |
+| Cost, USD | 0.140 / 0.372 (2.7x) | 0.162 / 0.455 (2.8x) | 0.217 / 0.950 (4.4x) | 0.254 / 0.877 (3.5x) |
+| Lines added | 240 / 497 (2.1x) | 254 / 556 (2.2x) | 496 / 1,600 (3.2x) | 598 / 1,422 (2.4x) |
+| Files touched | 9 / 18 | 10 / 16 | 23 / 44 | 24 / 40 |
+| Wall time, min | 5.45 / 5.55 | 2.92 / 7.12 | 3.19 / 9.06 | 5.06 / 7.78 |
+| Total tokens | 504k / 1.81M | 716k / 2.15M | 803k / 4.39M | 878k / 4.14M |
+| Output tokens | 7.8k / 21.6k | 8.2k / 20.8k | 13.8k / 45.9k | 16.2k / 42.2k |
+| Coverage of changed classes, % | 100.0 / 100.0 | 100.0 / 99.1 | 94.3 / 99.3 | 95.7 / 99.2 |
+| CPD Δ | 0 / 0 | 0 / 0 | 2 / 2 | 2 / 2 |
+| PMD Δ | 1 / 4 | 1 / 4 | 0 / 1 | 1 / 1 |
+
+The check sets differ between the spikes (new checks from a new prompt), so the % passed is not the same test.
+
+### Audit and retry notes
+
+- **Measured runs, isolation audit:** tasks 0 redos in 10 runs. Library 1 redo (one-shot-4: a shell command used a path that resolved outside the run folder). The redone run is the one scored; the wasted attempt is in the total.
+- **Tickets:** both passed the touchpoint gate and rule equivalence on the first attempt (tasks $0.21, library $0.23 including the ledger).
+- **Checks and review:** tasks 23 checks, library 25; reviewer flagged 0 and 0.
+- **Runs** were sequential per domain (tasks, then library). No machine restarts or resumes were needed.
+
+### Total cost
+
+**$12.01 of the $35 hard cap** (`Get-SpentCost` over all Spike 8 session exports, soft target about $25).
+
+| Part | Both domains |
+|---|---|
+| Tickets (S3) | $0.44 |
+| Checks, impact analysis and review (S4) | about $1.02 |
+| Reference solutions | $1.04 (tasks $0.23, library $0.81) |
+| 10 measured runs, tasks | about $3.16 |
+| 10 measured runs, library | about $6.35 (includes the audit redo) |
+
+The run figures are ledger differences between stages, so "about".
+
+### Findings
+
+1. **The ceiling persists with rules-only tickets.** All 20 runs scored full marks (tasks 23 / 23, library 25 / 25). One-shot and process cannot be told apart on hidden checks, as in Spikes 6 and 7.
+2. **The checks now target touchpoints the ticket does not name, and every run passes them.** Tasks: the overdue report and list, the member workload report, the task counts report and capacity after the move (checks 09, 10, 11, 22). Library: the member summary and list, the `blocked` flag, checkout, the payment limit, member removal and later fees (checks 03, 17-20, 24, 25). Each passed 10 of 10.
+3. **What the data shows about why** (not a test of cause): the check author found these touchpoints with an impact analysis of the code, so a model reading the same code can find them. The review reasons for these checks cite `docs/api.md` and the README (for example "the member list and the summary use the same `balance`", "the workload report is computed from `countByAssignee`"), so the touchpoints are discoverable from the docs every run has. Several touchpoints are derived reads (reports and flags computed from the owner or the balance at query time), so a correct core change updates them without extra code.
+4. **Cost and size gaps are about as in Spike 7.** Process / one-shot cost: tasks 2.8x (Spike 7 2.7x), library 3.5x (4.4x). Lines added: 2.2x (2.1x), 2.4x (3.2x).
+5. **Wall time differs in tasks (7.12 vs 2.92 min), not in library (7.78 vs 5.06, ranges overlap).** The reverse of Spike 7.
+6. **Coverage separates the cells only in library** (95.7 vs 99.2, as in Spike 7). **PMD differs only in tasks** (Δ 1 vs 4, as in Spike 7). **CPD differs in neither.**
+7. **Files touched** no longer differs by the rule in tasks (10 vs 16, ranges overlap); it still does in library (24 vs 40).
+8. **Tests after the run** differ by the rule in both domains (655 vs 671; 649 vs 686), 2-6% of the suite.
+
+### Known residuals
+
+- **The reviewer flagged 0 of 48 checks.** The data cannot say whether that means the checks are fair or the reviewer is lenient; no second review was run.
+- **Library concurrency checks 22 and 23** passed in all 10 runs. A race check can pass when the threads happen not to overlap; the data does not show whether every run added locking.
+- **Spike 7 `{{BAD_PRACTICES}}` residual:** the Spike 7 solution prompt went out with the placeholder unfilled. Fixed in Spike 8 Task 1; the Spike 7 reference solutions were made with the unfilled prompt. Reference solutions are not a comparison point in either spike.
+- **Library ticket drift:** no `GET` for waivers, so some rules ("permanent", "kept on record") are observable only indirectly; "allowed for expired members" is left out of the ticket and not checked.
+- **Tasks free baseline:** 6 of 23 checks pass on `ex-start` (12, 16, 18-21), as in Spikes 6 and 7 (6 of 20).
+- **The reference solutions saw the checks;** they prove the checks can be passed, nothing more.
+- **5 runs per cell** is a small sample; outliers: tasks process-1 ($0.739, 4.03M tokens), library one-shot-3 (7.00 min).
+- The Spike 7 vs Spike 8 columns use different check sets and ticket wording; a difference between them cannot be put down to one cause.
+
+The spike makes no recommendation. What to try next is for Moshe and the builder to decide from this data.

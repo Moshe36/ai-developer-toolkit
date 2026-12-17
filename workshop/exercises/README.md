@@ -8,6 +8,10 @@ Four Spring Boot exercises: two produced by the honest pipeline in Spike 6 ([res
 | Library | `library/` | Fee waivers for members | 22 | 0 / 22 |
 | Task tracker, legacy | `tasks-legacy/` | Same ticket, 354 main classes, 99 commits with 18 merges | 20 | 6 / 20 |
 | Library, legacy | `library-legacy/` | Same ticket, 379 main classes, 99 commits with 18 merges | 22 | 0 / 22 |
+| Task tracker, legacy, Spike 8 | `tasks-legacy/spike8/` | Rules-only ticket "Hand over a member's open tasks to another member", same `ex-start` | 23 | 6 / 23 |
+| Library, legacy, Spike 8 | `library-legacy/spike8/` | Rules-only ticket "Fee waivers for members", same `ex-start` | 25 | 0 / 25 |
+
+Spike 8 ([results](../exercise-spike-results.md#spike-8-rules-only-tickets-2026-12-17)) reuses the legacy `history.bundle` and `app/`. Its ticket is in `<d>-legacy/spike8/ticket.md`; its checks (with `impact.md` and `review.md`), solution and `rule-equivalence.md` are in `<d>-legacy/facilitator/spike8/`.
 
 The exercise design source is the guideline, section [9.1 "The exercise"](../workshop-guideline.md#1-the-exercise-next-step-blocks-most-other-items).
 
@@ -208,6 +212,26 @@ Same ticket, API and checks, same model, 5 runs per cell, on codebases 7-30x lar
 - The ticket still names its touchpoints, so the data says nothing about tickets that do not.
 - Spike 7 total cost: $55.49 of the $60 cap (raised from $40.46). No recommendation.
 
+## What we learned (Spike 8: rules-only tickets)
+
+Same legacy code, model and prompts as Spike 7; new tickets that state rules but not where they apply, and new checks from an impact analysis of the code (details: [results](../exercise-spike-results.md#spike-8-rules-only-tickets-2026-12-17)). Median over 5 runs, one-shot / process.
+
+| | Tasks legacy | Library legacy |
+|---|---|---|
+| Hidden checks | 23 / 23 in all 10 runs (start 6) | 25 / 25 in all 10 runs (start 0) |
+| Checks dropped by the reviewer | 0 | 0 |
+| Cost, USD | 0.162 / 0.455 (2.8x) | 0.254 / 0.877 (3.5x) |
+| Lines added | 254 / 556 | 598 / 1,422 |
+| Files touched | 10 / 16 (no real difference) | 24 / 40 |
+| Wall time, min | 2.92 / 7.12 | 5.06 / 7.78 (no real difference) |
+| Coverage of changed classes, % | 100 / 99.1 | 95.7 / 99.2 |
+
+- The ceiling persists: all 20 runs scored full marks.
+- Checks now target touchpoints the ticket does not name (tasks: overdue, workload and count reports, capacity; library: member summary and list, `blocked` flag, checkout, later fees). Every run passed them.
+- In the data these touchpoints are found by an impact analysis of the code and are documented in `docs/api.md` and the README, which every run reads.
+- Residuals: the reviewer dropped 0 of 48 checks; the library concurrency checks (22, 23) may pass by timing; the library ticket has no `GET` for waivers and leaves out expired members; tasks still has 6 free checks.
+- Spike 8 total cost: $12.01 of the $35 cap. No recommendation.
+
 ## Regenerating or re-running
 
 Harness: `workshop/exercise-lab/`. Scripts are dot-sourced libraries with functions; the header comments in each script describe its layout.
@@ -264,7 +288,8 @@ A new session should read, in order:
 1. This README.
 2. `workshop/exercise-spike-results.md` (all spikes; Spike 6 = honest pipeline).
 3. `docs/superpowers/specs/2026-12-03-exercise-honest-spike-design.md`.
-4. `workshop/workshop-guideline.md` (§"9. Open items → 1. The exercise").
+4. `docs/superpowers/specs/2026-12-17-exercise-rules-only-ticket-spike-design.md` (Spike 8).
+5. `workshop/workshop-guideline.md` (§"9. Open items → 1. The exercise").
 
 ### Owner preferences (Moshe)
 
@@ -322,4 +347,4 @@ A new session should read, in order:
 
 ### Open next step
 
-Spike 6 and Spike 7 both hit the ceiling (all 40 runs full marks). Spike 7 changed the code, not the ticket, which still names its touchpoints. Open: tickets that state the rules but not where they apply, with checks derived from the code. The "Before a re-run" list is done. Moshe has not decided yet; the results report data only.
+Spikes 6, 7 and 8 all hit the ceiling (all 60 runs full marks). Spike 7 changed the code; Spike 8 also changed the ticket to rules only, with checks on touchpoints the ticket does not name, and every run still passed. In Spike 8 the touchpoints are documented in `docs/api.md` and the README. What to vary next is open; Moshe has not decided yet. The results report data only.
