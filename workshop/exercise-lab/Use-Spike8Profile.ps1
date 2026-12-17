@@ -1,5 +1,6 @@
 # Spike 8 profile: the legacy setup with rules-only tickets, a touchpoint ticket gate and impact-based checks.
 . (Join-Path $PSScriptRoot 'Use-LegacyProfile.ps1')
+. (Join-Path $PSScriptRoot 'Invoke-ReviewStage.ps1')
 $script:Spike8PromptDir = Join-Path $PSScriptRoot 'prompts\spike8'
 
 $script:DefaultLabRoot = 'C:\Users\moshemoa\exercise-lab-spike8'
