@@ -65,6 +65,7 @@ BeforeAll {
         $script:Launches.Add($record)
         if ($script:ThrowWhen -and (& $script:ThrowWhen $record)) { throw 'stub launcher failure' }
         $isMessageTurn = $prompt -match 'commit message'
+        if ($isMessageTurn -and $script:MessageTurnHook) { & $script:MessageTurnHook $WorkDir }
         if ($isMessageTurn -and $script:EditOnMessageTurn) { Add-Content (Join-Path $WorkDir 'src\main\java\Work.java') 'MESSAGE-TURN-EDIT'; Set-Content (Join-Path $WorkDir 'Stray.txt') 'stray' }
         if (-not $isMessageTurn) { Add-Content (Join-Path $WorkDir 'src\main\java\Work.java') "// $Title $($script:Launches.Count)" }
         $exportPath = Join-Path $ExportDir "$Title.json"
@@ -210,6 +211,30 @@ Describe 'Invoke-LegacyHistoryStage' {
         @(Read-Git $script:History status --porcelain) | Should -BeNullOrEmpty
     }
 
+    It 'commits only the gated snapshot when the message turn stages edits' {
+        foreach ($mode in 'add', 'commit-am') {
+            $script:EditOnMessageTurn = $false
+            $script:MessageTurnGit = $mode
+            $root = New-TempRoot
+            $spike6 = New-Spike6History -Root $root
+            $lab = New-Lab -Root $root
+            $history = Join-Path $lab 'tasks\history'
+            $script:Launches.Clear()
+            $script:MessageTurnHook = {
+                param($WorkDir)
+                Set-Content (Join-Path $WorkDir 'Extra.txt') 'extra'
+                Add-Content (Join-Path $WorkDir 'src\main\java\Work.java') 'SNEAKY'
+                if ($script:MessageTurnGit -eq 'add') { & git -C $WorkDir add -A } else { & git -C $WorkDir add Extra.txt; & git -C $WorkDir @script:GitIdentity commit -q -am x }
+            }
+            Invoke-LegacyHistoryStage -Domain tasks -LabRoot $lab -Spike6LabRoot $spike6 -Timeline @((New-FixtureTimeline)[1]) `
+                -Launcher $script:StubLauncher -BuildRunner $script:StubBuild -ContractRunner $script:StubContract -CpdCounter { 0 } | Out-Null
+            $script:MessageTurnHook = $null
+            (Read-Git $history ls-tree -r --name-only HEAD) -join ',' | Should -Not -Match 'Extra.txt' -Because $mode
+            (Read-Git $history show HEAD:src/main/java/Work.java) -join "`n" | Should -Not -Match 'SNEAKY' -Because $mode
+            (Read-Git $history rev-list --count 'seed..HEAD') -join '' | Should -Be '1' -Because $mode
+            Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
     It 'caps fix rounds per session, not per step' {
         $script:MaxFixRounds = 1
         $script:MaxUnitAttempts = 1

@@ -1,4 +1,6 @@
 # Spike 7 profile: dot-source after Invoke-Stage.ps1 to switch the pipeline to the legacy-code setup.
+if (-not (Get-Command Invoke-SolutionStage -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Invoke-Stage.ps1') }
+if (-not (Get-Command Invoke-MeasuredRun -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Invoke-MeasuredRuns.ps1') }
 $script:LegacyPromptDir = Join-Path $PSScriptRoot 'prompts\legacy'
 
 $script:DefaultLabRoot = 'C:\Users\moshemoa\exercise-lab-legacy'
@@ -12,6 +14,8 @@ $script:MaxUnitAttempts = 2
 $script:MinMainClasses = 25
 $script:MaxMainClasses = 400
 $script:StrictSolution = $true
+$script:DefaultRunsRoot = 'C:\Users\moshemoa\exercise-runs-legacy'
+$script:BadPracticesText = ([IO.File]::ReadAllText((Join-Path $script:LegacyPromptDir 'bad-practices.md'))).Trim()
 $script:DomainPackages = @{ tasks = 'com.example.tasktracker'; library = 'com.example.library' }
 
 function Get-Timeline {

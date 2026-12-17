@@ -131,5 +131,17 @@ Describe 'Untouched Spike 6 prompts' {
     }
 }
 
-
+Describe 'Legacy profile load order' {
+    It 'keeps legacy values when Invoke-MeasuredRuns is loaded after the profile' {
+        . (Join-Path $PSScriptRoot '..\Use-LegacyProfile.ps1')
+        . (Join-Path $PSScriptRoot '..\Invoke-MeasuredRuns.ps1')
+        $script:DefaultLabRoot | Should -Be 'C:\Users\moshemoa\exercise-lab-legacy'
+        $script:StrictSolution | Should -Be $true
+        $script:DefaultRunsRoot | Should -Be 'C:\Users\moshemoa\exercise-runs-legacy'
+    }
+    It 'fills BAD_PRACTICES in the solution prompt' {
+        . (Join-Path $PSScriptRoot '..\Use-LegacyProfile.ps1')
+        (Get-SolutionPrompt -TicketText 'T') | Should -Not -Match '\{\{'
+    }
+}
 

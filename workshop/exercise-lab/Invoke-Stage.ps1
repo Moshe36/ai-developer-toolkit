@@ -876,7 +876,9 @@ function Get-CheckAuthorPrompt {
 function Get-SolutionPrompt {
     param([Parameter(Mandatory)][string]$TicketText)
 
-    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:SolutionPromptTemplate)) -Values @{ TICKET = $TicketText.TrimEnd() }
+    $values = @{ TICKET = $TicketText.TrimEnd() }
+    if ($script:BadPracticesText) { $values.BAD_PRACTICES = $script:BadPracticesText }
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:SolutionPromptTemplate)) -Values $values
 }
 
 function Read-ExerciseTicket {

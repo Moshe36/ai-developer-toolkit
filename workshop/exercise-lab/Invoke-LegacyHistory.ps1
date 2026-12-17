@@ -165,6 +165,12 @@ function Clear-UnstagedChanges {
     Invoke-Git $Repo clean -q -fd
 }
 
+function Restore-Snapshot {
+    param([string]$Repo, [string]$Head, [string]$Tree)
+    Invoke-Git $Repo reset -q --soft $Head
+    Invoke-Git $Repo read-tree $Tree
+}
+
 function Save-UnitCommit {
     param([string]$Repo, [string]$Message, $Unit)
     $trailers = @('-m', "Unit: $($Unit.unit)")
@@ -201,11 +207,14 @@ function Invoke-UnitAttempt {
         $suiteDir = if ($suiteRevision) { Get-ContractSuiteDir -LabRoot $Context.LabRoot -Domain $Context.Domain -Revision $suiteRevision }
         Invoke-StepGates -Session $session -SuiteDir $suiteDir -Step $step
         Save-StepSnapshot -Repo $repo
+        $snapshotTree = (& git -C $repo write-tree) -join ''
+        $snapshotHead = (& git -C $repo rev-parse HEAD) -join ''
 
         $messagePrompt = Join-Path $Context.PromptDir "s2-$($Unit.unit)-step$step-message.md"
         Write-PromptFile -Path $messagePrompt -Text (Expand-PromptTemplate -Template (Get-LegacyTemplate 'commit-message.md') -Values @{ PERSONA = $persona.text })
         Send-SessionPrompt -Session $session -PromptFile $messagePrompt
         $message = Get-CommitMessage -SessionAnswer (Get-LastAssistantText -ExportPath $session.Last.ExportPath) -FallbackTitle "$($Unit.unit) step $step"
+        Restore-Snapshot -Repo $repo -Head $snapshotHead -Tree $snapshotTree
         $commits.Add((Save-UnitCommit -Repo $repo -Message $message -Unit $Unit))
 
         if ($step -lt $steps) {

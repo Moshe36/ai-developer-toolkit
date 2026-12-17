@@ -10,10 +10,10 @@
 # A measured run is ONE session: exactly the frozen prompt followed by the ticket, no fix rounds, no continuation.
 # Every launch, audit and scoring step is an injectable scriptblock so the orchestration can be unit-tested with stubs.
 
-. (Join-Path $PSScriptRoot 'Invoke-Stage.ps1')
+if (-not (Get-Command Invoke-SolutionStage -ErrorAction SilentlyContinue)) { . (Join-Path $PSScriptRoot 'Invoke-Stage.ps1') }
 . (Join-Path $PSScriptRoot 'Get-CellSummary.ps1')
 
-$script:DefaultRunsRoot = 'C:\Users\moshemoa\exercise-runs'
+if (-not $script:DefaultRunsRoot) { $script:DefaultRunsRoot = 'C:\Users\moshemoa\exercise-runs' }
 $script:MeasuredRunEstimateUsd = 1.50
 $script:MaxAuditRedos = 2
 $script:MaxScoringRetries = 1

@@ -191,7 +191,7 @@ Total spike cost: $9.54 of the $50 cap (tasks $4.19, library $5.36, including di
 
 ## What we learned (Spike 7: legacy code)
 
-Same ticket, API and checks, same model, 5 runs per cell, on codebases 7-29x larger (details and tables: [results](../exercise-spike-results.md#spike-7-legacy-code-2026-12-08-to-2026-12-13)). Median over 5 runs, one-shot / process.
+Same ticket, API and checks, same model, 5 runs per cell, on codebases 7-30x larger (details and tables: [results](../exercise-spike-results.md#spike-7-legacy-code-2026-12-08-to-2026-12-13)). Median over 5 runs, one-shot / process.
 
 | | Tasks legacy | Library legacy |
 |---|---|---|
