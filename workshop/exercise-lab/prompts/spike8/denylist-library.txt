@@ -1,4 +1,4 @@
-# One term per line; the text after '#' is the reason. Matched as whole words, any case, plural included.
+# One term per line; the text after '#' is the reason. Only the title, goal and business rules are checked. Matching ignores case and needs a whole word; the last word may also be plural (s, es, y -> ies); the words of a term may be joined by spaces, hyphens or underscores.
 summary             # GET /members/{memberId}/summary
 checkout            # POST /copies/{copyId}/checkout
 check out           # POST /copies/{copyId}/checkout
@@ -6,9 +6,6 @@ blocked             # blocked flag on member responses
 expired             # expired membership, expiresAt
 expiry              # PUT /members/{memberId} expiresAt
 removal             # DELETE /members/{memberId}
-delete              # DELETE routes
-list                # GET list routes (GET /members, GET /books, ...)
-details             # GET /members/{memberId}, GET /books/... detail routes
 report              # report-style listings (/copies/overdue, /copies/damaged, /copies/held)
 loan limit          # member type sets the loan limit, checkout rule
 loan history        # GET /members/{memberId}/loans, GET /copies/{copyId}/loans
@@ -25,5 +22,4 @@ replacement fee     # replacementFee on lost loans
 damaged             # GET /copies/damaged, DAMAGED condition
 condition           # return condition
 overdue             # GET /copies/overdue, overdue copies
-copy                # Copies routes
 error envelope      # Error envelope section

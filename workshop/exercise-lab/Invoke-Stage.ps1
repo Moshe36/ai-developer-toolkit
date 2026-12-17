@@ -814,7 +814,7 @@ function Get-MarkdownSection {
 }
 
 function Get-TicketProblem {
-    param([Parameter(Mandatory)][string]$Path, [string]$Domain)
+    param([Parameter(Mandatory)][string]$Path, [string]$Domain, [string]$ApiDocText)
 
     if (-not (Test-Path -LiteralPath $Path)) { return @('ticket.md does not exist in the current folder') }
     $text = [IO.File]::ReadAllText($Path)
@@ -842,10 +842,24 @@ function Get-TicketProblem {
         $problems.Add("the API notes name no new operation as 'METHOD /path' and do not say 'No new endpoints.'")
     }
     if ($script:DenylistDir -and $Domain) {
-        $touchpoints = Get-TouchpointProblem -TicketText $text -Domain $Domain
+        $touchpoints = Get-TouchpointProblem -TicketText (Get-TicketProse -Text $text) -Domain $Domain
         if ($touchpoints) { $problems.Add($touchpoints) }
+        if ($null -ne $apiNotes -and $ApiDocText) {
+            $existing = @(Get-RoutesInText -Text $ApiDocText)
+            $restated = @(Get-RoutesInText -Text $apiNotes | Where-Object { $_ -in $existing })
+            if ($restated.Count -gt 0) { $problems.Add("the API notes repeat operations that already exist: $($restated -join '; '). Name only brand-new operations there") }
+        }
     }
     $problems.ToArray()
+}
+
+# The title, the goal and the business rules: the parts of a ticket that must not say where a rule shows up.
+function Get-TicketProse {
+    param([Parameter(Mandatory)][string]$Text)
+
+    $firstSection = [regex]::Match($Text, '(?m)^##[ \t]')
+    $head = if ($firstSection.Success) { $Text.Substring(0, $firstSection.Index) } else { $Text }
+    "$head`n$(Get-MarkdownSection -Text $Text -HeadingPattern 'Business rules')"
 }
 
 function Test-ApiNotesAreComplete {
@@ -887,7 +901,7 @@ function Invoke-ExerciseTicketStage {
 
     $agentTicketFile = Join-Path $workDir 'ticket.md'
     $fixRound = 0
-    while (($problems = @(Get-TicketProblem -Path $agentTicketFile -Domain $Domain)).Count -gt 0) {
+    while (($problems = @(Get-TicketProblem -Path $agentTicketFile -Domain $Domain -ApiDocText $docs.ApiDoc)).Count -gt 0) {
         if ($fixRound -ge $script:MaxFixRounds) { throw "Ticket still invalid after $($script:MaxFixRounds) correction rounds: $($problems -join '; ')" }
         $fixRound++
         $fixPromptFile = Join-Path $promptDir "$title-fix-$fixRound.md"

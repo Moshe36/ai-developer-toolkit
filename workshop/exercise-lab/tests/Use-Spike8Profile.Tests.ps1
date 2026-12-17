@@ -35,7 +35,7 @@ Describe 'Get-TouchpointProblem' {
         foreach ($term in 'workload', 'report', 'wip') { $problem | Should -Match "'$term'" }
     }
     It 'matches multi-word terms across spaces, hyphens and underscores' {
-        Get-TouchpointProblem -TicketText 'Tasks IN_PROGRESS move too.' -Domain tasks | Should -Match 'in progress'
+        Get-TouchpointProblem -TicketText 'Raise the WIP_LIMIT.' -Domain tasks | Should -Match 'wip limit'
     }
     It 'returns null for a clean ticket' {
         Get-TouchpointProblem -TicketText "# Waive fees`n`n## Business rules`n`n- A waiver lowers the member's balance like a payment." -Domain library | Should -BeNullOrEmpty
@@ -58,6 +58,36 @@ Describe 'Get-TouchpointProblem' {
         @(Get-TicketProblem -Path $file -Domain library) -join ' ' | Should -Match 'summary'
         @(Get-TicketProblem -Path $file) | Should -BeNullOrEmpty
         Remove-Item $file
+    }
+}
+
+Describe 'Spike 8 ticket gate on fair tickets' {
+    BeforeAll {
+        function Test-Ticket([string]$Text, [string]$Domain, [string]$ApiDoc = 'GET /members/{id}') {
+            $file = Join-Path ([IO.Path]::GetTempPath()) "t8-$([guid]::NewGuid().ToString('N')).md"
+            [IO.File]::WriteAllText($file, $Text)
+            try { @(Get-TicketProblem -Path $file -Domain $Domain -ApiDocText $ApiDoc) } finally { Remove-Item $file }
+        }
+    }
+    It 'passes a fair tasks ticket' {
+        $t = "# Hand over tasks`n`nMove a member's open tasks in one step.`n`n## Business rules`n`n- Open tasks are those in TODO or in progress; completed tasks are not moved.`n- Tasks edited or deleted meanwhile are left alone.`n`n## API notes (agreed with frontend)`n`n- POST /members/{id}/handover: sends `"toMemberId`", gets back the list of moved task details.`n"
+        Test-Ticket $t tasks | Should -BeNullOrEmpty
+    }
+    It 'passes a fair library ticket' {
+        $t = "# Fee waivers`n`nLet staff waive fees.`n`n## Business rules`n`n- A waiver lowers the member's balance like a payment does.`n- A waiver cannot exceed the balance; edited or deleted waivers do not exist.`n`n## API notes (agreed with frontend)`n`n- POST /members/{memberId}/waivers: sends `"amount`" and `"reason`", gets back the waiver details.`n- GET /members/{memberId}/waivers: returns the list of waivers.`n"
+        Test-Ticket $t library | Should -BeNullOrEmpty
+    }
+    It 'still flags a touchpoint in the goal' {
+        $t = "# Fee waivers`n`nShow waivers in the summary.`n`n## Business rules`n`n- A waiver lowers the balance.`n`n## API notes (agreed with frontend)`n`nNo new endpoints.`n"
+        (Test-Ticket $t library) -join ' ' | Should -Match 'summary'
+    }
+    It 'ignores denylisted words in the API notes' {
+        $t = "# Fee waivers`n`nGoal.`n`n## Business rules`n`n- A waiver lowers the balance.`n`n## API notes (agreed with frontend)`n`n- POST /members/{memberId}/waivers: gets back a summary of the waiver.`n"
+        Test-Ticket $t library | Should -BeNullOrEmpty
+    }
+    It 'rejects API notes that re-state an existing route' {
+        $t = "# Fee waivers`n`nGoal.`n`n## Business rules`n`n- A waiver lowers the balance.`n`n## API notes (agreed with frontend)`n`n- GET /members/{memberId}: returns the member.`n"
+        (Test-Ticket $t library -ApiDoc '## GET /members/{memberId}') -join ' ' | Should -Match 'GET /members/\{\}'
     }
 }
 
