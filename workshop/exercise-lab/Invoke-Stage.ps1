@@ -46,6 +46,10 @@ $script:MaxTicketRules = 8
 $script:HttpRoutePattern = '\b(GET|POST|PUT|PATCH|DELETE)[ \t]+(/[^\s`''"|),;]*)'
 $script:CheckFileName = 'HiddenChecksTest.java'
 $script:RevealFileName = 'REVEAL.md'
+$script:RevealColumns = 'Check | Real name | Routes | Targets (code path or collision) | Why it is fair'
+$script:ImpactFileName = $null
+$script:IntentDir = $null
+$script:DenylistDir = $null
 $script:RoadmapTicketCount = 12
 $script:SeedTag = 'seed'
 $script:MaxCommitMessageLength = 100
@@ -759,12 +763,43 @@ function Remove-CloneProvenance {
 # ---- S3: the exercise ticket ----
 
 function Get-TicketPrompt {
-    param([Parameter(Mandatory)][string]$ReadmeText, [Parameter(Mandatory)][string]$ApiDocText)
+    param([Parameter(Mandatory)][string]$ReadmeText, [Parameter(Mandatory)][string]$ApiDocText, [string]$Domain)
 
-    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:TicketPromptTemplate)) -Values @{
+    $values = @{
         README  = $ReadmeText.TrimEnd()
         API_DOC = $ApiDocText.TrimEnd()
     }
+    if ($script:IntentDir) {
+        if (-not $Domain) { throw 'Get-TicketPrompt needs -Domain when an intent folder is set' }
+        $values.INTENT = [IO.File]::ReadAllText((Join-Path $script:IntentDir "intent-$Domain.md")).Trim()
+    }
+    Expand-PromptTemplate -Template ([IO.File]::ReadAllText($script:TicketPromptTemplate)) -Values $values
+}
+
+function Read-Denylist {
+    param([Parameter(Mandatory)][string]$Domain)
+
+    $lines = [IO.File]::ReadAllLines((Join-Path $script:DenylistDir "denylist-$Domain.txt"))
+    @($lines | ForEach-Object { ($_ -split '#', 2)[0].Trim() } | Where-Object { $_ })
+}
+
+# Whole words, any case, plural included; words of a term may be joined by spaces, hyphens or underscores.
+function Get-TouchpointPattern {
+    param([Parameter(Mandatory)][string]$Term)
+
+    $words = @($Term.ToLowerInvariant() -split '[\s_-]+' | ForEach-Object { [regex]::Escape($_) })
+    $last = $words[-1]
+    $words[-1] = if ($last -match '[^aeiou]y$') { $last.Substring(0, $last.Length - 1) + '(?:y|ies)' } else { "$last(?:e?s)?" }
+    '(?i)(?<![\p{L}\p{N}])' + ($words -join '[\s_-]+') + '(?![\p{L}\p{N}])'
+}
+
+function Get-TouchpointProblem {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$TicketText, [Parameter(Mandatory)][string]$Domain)
+
+    $hits = @(Read-Denylist -Domain $Domain | Where-Object { $TicketText -match (Get-TouchpointPattern -Term $_) })
+    if ($hits.Count -eq 0) { return $null }
+    $quoted = ($hits | ForEach-Object { "'$_'" }) -join ', '
+    "the ticket names existing parts of the product: $quoted. State each rule as what must be true, not where it shows up; do not name existing screens, reports, endpoints or rules"
 }
 
 # Markdown text under a `## <heading>` line, up to the next heading; $null when the heading is missing.
@@ -779,7 +814,7 @@ function Get-MarkdownSection {
 }
 
 function Get-TicketProblem {
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [string]$Domain)
 
     if (-not (Test-Path -LiteralPath $Path)) { return @('ticket.md does not exist in the current folder') }
     $text = [IO.File]::ReadAllText($Path)
@@ -805,6 +840,10 @@ function Get-TicketProblem {
     }
     elseif (-not (Test-ApiNotesAreComplete -ApiNotes $apiNotes)) {
         $problems.Add("the API notes name no new operation as 'METHOD /path' and do not say 'No new endpoints.'")
+    }
+    if ($script:DenylistDir -and $Domain) {
+        $touchpoints = Get-TouchpointProblem -TicketText $text -Domain $Domain
+        if ($touchpoints) { $problems.Add($touchpoints) }
     }
     $problems.ToArray()
 }
@@ -841,14 +880,14 @@ function Invoke-ExerciseTicketStage {
     $docs = Read-TaggedDocs -Repo $historyDir -Tag $script:StartTag
     Assert-FolderIsFree -Path $workDir
     $promptFile = Join-Path $promptDir "$title.md"
-    Write-PromptFile -Path $promptFile -Text (Get-TicketPrompt -ReadmeText $docs.Readme -ApiDocText $docs.ApiDoc)
+    Write-PromptFile -Path $promptFile -Text (Get-TicketPrompt -ReadmeText $docs.Readme -ApiDocText $docs.ApiDoc -Domain $Domain)
 
     $session = Invoke-BudgetedLaunch -Launcher $LauncherScript -BudgetDir $budgetDir -Estimate $script:TicketEstimateUsd `
         -LaunchArguments @{ WorkDir = $workDir; PromptFile = $promptFile; Title = $title; ExportDir = $exportDir }
 
     $agentTicketFile = Join-Path $workDir 'ticket.md'
     $fixRound = 0
-    while (($problems = @(Get-TicketProblem -Path $agentTicketFile)).Count -gt 0) {
+    while (($problems = @(Get-TicketProblem -Path $agentTicketFile -Domain $Domain)).Count -gt 0) {
         if ($fixRound -ge $script:MaxFixRounds) { throw "Ticket still invalid after $($script:MaxFixRounds) correction rounds: $($problems -join '; ')" }
         $fixRound++
         $fixPromptFile = Join-Path $promptDir "$title-fix-$fixRound.md"
@@ -1004,7 +1043,7 @@ function Find-CheckSources {
 function Test-IsCheckAuthorFile {
     param([string]$RelativePath)
 
-    $RelativePath -ceq $script:RevealFileName -or $RelativePath -cmatch '^src/test/java/(.+/)?HiddenChecksTest\.java$'
+    $RelativePath -ceq $script:RevealFileName -or ($script:ImpactFileName -and $RelativePath -ceq $script:ImpactFileName) -or $RelativePath -cmatch '^src/test/java/(.+/)?HiddenChecksTest\.java$'
 }
 
 function Get-UnexpectedChanges {
@@ -1083,7 +1122,7 @@ function Get-RouteProblem {
 
     $revealRoutes = Get-RevealRoutes -RevealText $RevealText
     if ($null -eq $revealRoutes) {
-        $problems.Add("The $($script:RevealFileName) table has no 'Routes' column. Its columns are: Check | Real name | Routes | Targets (code path or collision) | Why it is fair.")
+        $problems.Add("The $($script:RevealFileName) table has no 'Routes' column. Its columns are: $($script:RevealColumns).")
     }
     else {
         $withoutRoutes = @($revealRoutes.Keys | Where-Object { $revealRoutes[$_].Count -eq 0 } | Sort-Object)
@@ -1142,7 +1181,8 @@ function Get-CheckStructureProblem {
 
     $unexpected = @(Get-UnexpectedChanges -CloneDir $CloneDir)
     if ($unexpected.Count -gt 0) {
-        $problems.Add("These files were changed or created but only $($script:CheckFileName) and $($script:RevealFileName) may be: $($unexpected -join ', '). Restore them to their original state.")
+        $allowedFiles = (@($script:CheckFileName, $script:RevealFileName, $script:ImpactFileName) | Where-Object { $_ }) -join ', '
+        $problems.Add("These files were changed or created but only $allowedFiles may be: $($unexpected -join ', '). Restore them to their original state.")
     }
     $problems.ToArray()
 }
@@ -1155,6 +1195,10 @@ function Export-CheckFiles {
     Copy-Item -LiteralPath $source.FullName -Destination (Join-Path $Destination $script:CheckFileName)
     $revealFile = Join-Path $CloneDir $script:RevealFileName
     if (Test-Path -LiteralPath $revealFile) { Copy-Item -LiteralPath $revealFile -Destination (Join-Path $Destination $script:RevealFileName) }
+    if ($script:ImpactFileName) {
+        $impactFile = Join-Path $CloneDir $script:ImpactFileName
+        if (Test-Path -LiteralPath $impactFile) { Copy-Item -LiteralPath $impactFile -Destination (Join-Path $Destination $script:ImpactFileName) }
+    }
     [IO.File]::WriteAllText((Join-Path $Destination 'package.txt'), (Get-DeclaredPackage $source.FullName), [Text.UTF8Encoding]::new($false))
 }
 

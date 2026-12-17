@@ -1,0 +1,20 @@
+# One term per line; the text after '#' is the reason. Matched as whole words, any case, plural included.
+workload            # GET /reports/member-workload
+wip                 # PUT /members/{id}/wip-limit
+wip limit           # PUT /members/{id}/wip-limit
+report              # Reports section, /reports/* routes
+in progress         # IN_PROGRESS status used as a place the change shows up
+overdue             # GET /tasks?overdue=true, GET /reports/overdue-by-member
+overdue by member   # GET /reports/overdue-by-member
+task count          # GET /reports/task-counts
+completed           # GET /reports/completed-tasks, completedAt field
+reopen              # POST /tasks/{id}/reopen
+comment             # Comments section, /tasks/{id}/comments
+priority            # PUT /tasks/{id}/priority, priority filter
+due date            # PUT/DELETE /tasks/{id}/due-date
+unassigned          # GET /tasks?unassigned=true
+search              # GET /tasks?search=
+sort                # GET /tasks?sort=
+filter              # GET /tasks query filters
+email               # PUT /members/{id}/email
+error envelope      # Error envelope section
