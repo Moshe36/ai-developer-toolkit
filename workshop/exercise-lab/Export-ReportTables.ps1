@@ -79,3 +79,48 @@ function Export-ReportTables {
     $sections = foreach ($domain in $summary.PSObject.Properties) { Get-DomainTable $domain.Name $domain.Value }
     ($sections -join "`n").TrimEnd() + "`n"
 }
+
+function Get-RevealChecks {
+    param([string]$RevealPath)
+    foreach ($line in Get-Content -LiteralPath $RevealPath) {
+        if ($line -match '^\|\s*(check_\d+)\s*\|\s*([^|]*?)\s*\|') { [pscustomobject]@{ Check = $Matches[1]; RealName = $Matches[2] } }
+    }
+}
+
+function Get-CheckPassMap {
+    param([string]$ScorePath, [string]$Property)
+    $score = Get-Content -LiteralPath $ScorePath -Raw | ConvertFrom-Json
+    $map = @{}
+    foreach ($result in $score.$Property) { $map[$result.Name] = [bool]$result.Passed }
+    $map
+}
+
+function Format-CellPassCount {
+    param([string]$Check, $Scores)
+    $passed = @($Scores | Where-Object { $_[$Check] }).Count
+    "$passed/$(@($Scores).Count)"
+}
+
+function Export-CheckPassRates {
+    param(
+        [Parameter(Mandatory)][string[]]$ScoreFiles,
+        [Parameter(Mandatory)][hashtable]$RunMap,
+        [Parameter(Mandatory)][string]$RevealPath,
+        [string]$StartScorePath
+    )
+
+    $scoresByCell = @{ oneshot = @(); process = @() }
+    foreach ($file in $ScoreFiles) {
+        $run = [IO.Path]::GetFileName($file) -replace '\.score\.json$', ''
+        $cell = $RunMap[$run]
+        if ($cell) { $scoresByCell[$cell] += , (Get-CheckPassMap $file 'HiddenResults') }
+    }
+    $start = if ($StartScorePath) { Get-CheckPassMap $StartScorePath 'Results' } else { @{} }
+
+    $lines = @('| Check | Real name | Start | One-shot passed | Process passed |', '|---|---|---|---|---|')
+    foreach ($check in Get-RevealChecks $RevealPath) {
+        $startText = if (-not $start.ContainsKey($check.Check)) { '-' } elseif ($start[$check.Check]) { 'pass' } else { 'fail' }
+        $lines += "| $($check.Check) | $($check.RealName) | $startText | $(Format-CellPassCount $check.Check $scoresByCell.oneshot) | $(Format-CellPassCount $check.Check $scoresByCell.process) |"
+    }
+    ($lines -join "`n") + "`n"
+}

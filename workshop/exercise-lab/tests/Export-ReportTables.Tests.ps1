@@ -75,3 +75,44 @@ Describe 'Export-ReportTables' {
         $Markdown | Should -Not -Match 'Wall time'
     }
 }
+
+Describe 'Export-CheckPassRates' {
+    BeforeAll {
+        function New-ScoreFile {
+            param([string]$Name, [bool[]]$Passed, [string]$Property = 'HiddenResults')
+            $results = for ($i = 0; $i -lt $Passed.Count; $i++) { @{ Name = ('check_{0:D2}' -f ($i + 1)); Passed = $Passed[$i] } }
+            $file = Join-Path $TestDrive "$Name.score.json"
+            @{ $Property = @($results) } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $file -Encoding utf8
+            $file
+        }
+        $files = @(
+            New-ScoreFile 'run-1' @($true, $false, $true)
+            New-ScoreFile 'run-2' @($true, $false, $false)
+            New-ScoreFile 'run-3' @($true, $true, $true)
+            New-ScoreFile 'run-4' @($false, $false, $true)
+        )
+        $startFile = New-ScoreFile 'start' @($false, $true, $false) 'Results'
+        $revealFile = Join-Path $TestDrive 'REVEAL.md'
+        @(
+            '| Check | Real name | Routes |', '|---|---|---|'
+            '| check_01 | Moves tasks | POST /x |'
+            '| check_02 | Keeps DONE | POST /x |'
+            '| DROPPED (review) check_03 | Unfair | POST /x |'
+        ) | Set-Content -LiteralPath $revealFile -Encoding utf8
+        $runMap = @{ 'run-1' = 'oneshot'; 'run-2' = 'oneshot'; 'run-3' = 'process'; 'run-4' = 'process' }
+        $script:Table = Export-CheckPassRates -ScoreFiles $files -RunMap $runMap -RevealPath $revealFile -StartScorePath $startFile
+    }
+
+    It 'writes the header' {
+        $Table | Should -Match '(?m)^\| Check \| Real name \| Start \| One-shot passed \| Process passed \|$'
+    }
+
+    It 'counts passes per cell and shows the start result' {
+        $Table | Should -Match '(?m)^\| check_01 \| Moves tasks \| fail \| 2/2 \| 1/2 \|$'
+        $Table | Should -Match '(?m)^\| check_02 \| Keeps DONE \| pass \| 0/2 \| 1/2 \|$'
+    }
+
+    It 'skips dropped checks' {
+        $Table | Should -Not -Match 'check_03'
+    }
+}
