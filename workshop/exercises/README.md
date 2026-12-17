@@ -228,8 +228,9 @@ Same legacy code, model and prompts as Spike 7; new tickets that state rules but
 
 - The ceiling persists: all 20 runs scored full marks.
 - Checks now target touchpoints the ticket does not name (tasks: overdue, workload and count reports, capacity; library: member summary and list, `blocked` flag, checkout, later fees). Every run passed them.
-- In the data these touchpoints are found by an impact analysis of the code and are documented in `docs/api.md` and the README, which every run reads.
-- Residuals: the reviewer dropped 0 of 48 checks; the library concurrency checks (22, 23) may pass by timing; the library ticket has no `GET` for waivers and leaves out expired members; tasks still has 6 free checks.
+- The check author found these touchpoints in an impact analysis of the code; they are documented in `docs/api.md` and the README of the start repo. The spike does not test which of these explains the result.
+- All 10 library runs lock the member (`getForUpdate`) when recording a waiver, as payments do.
+- Residuals: the reviewer dropped 0 of 48 checks; the library ticket has no `GET` for waivers and leaves out expired members; tasks still has 6 free checks.
 - Spike 8 total cost: $12.01 of the $35 cap. No recommendation.
 
 ## Regenerating or re-running

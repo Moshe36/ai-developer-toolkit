@@ -787,16 +787,65 @@ Median [min-max] over 5 runs per cell. Tables built by `Export-ReportTables` fro
 
 #### Per-check pass rates
 
-From `Export-CheckPassRates`. Every check passed in 5 of 5 runs in both cells, so the table lists only the checks, their start result and whether they target a touchpoint the ticket does not name.
+From `Export-CheckPassRates`. Start is the result on the untouched `ex-start`.
 
-| Domain | Checks on unnamed touchpoints (from `REVEAL.md` / `review.md`) | Start | One-shot | Process |
+##### Tasks
+
+| Check | Real name | Start | One-shot passed | Process passed |
 |---|---|---|---|---|
-| Tasks | 09 overdue report and overdue list, 10 member workload report, 11 task counts report, 22 capacity after the move | fail | 5/5 each | 5/5 each |
-| Tasks | 14, 15, 16, 17 how the WIP limit is counted (only in-progress, per-member limit, lowered limit, TODO into a full target) | 14, 15, 17 fail; 16 pass | 5/5 each | 5/5 each |
-| Library | 03 member, member list and member summary balance; 18 `blocked` flag at 5.00 / 4.99; 17 checkout after a waiver | fail | 5/5 each | 5/5 each |
-| Library | 19, 20 payment limit after a waiver and the reverse; 24 member removal; 25 later late-return and lost-copy fees | fail | 5/5 each | 5/5 each |
-| Library | 22, 23 concurrent waivers, waiver and payment | fail | 5/5 each | 5/5 each |
-| Both | all other checks (tasks 18 more, library 15 more) | tasks: 12, 18-21 pass; rest fail | 5/5 each | 5/5 each |
+| check_01 | A hand-over moves every TODO and IN_PROGRESS task of the source to the target and reports the count and the moved tasks | fail | 5/5 | 5/5 |
+| check_02 | Finished tasks stay with the source and are not counted or listed as moved | fail | 5/5 | 5/5 |
+| check_03 | The target's own tasks of every status stay exactly as they were | fail | 5/5 | 5/5 |
+| check_04 | Tasks of other members and unassigned tasks are not touched by a hand-over | fail | 5/5 | 5/5 |
+| check_05 | A source with only finished tasks succeeds with zero moved and keeps its finished tasks | fail | 5/5 | 5/5 |
+| check_06 | A source member without any task succeeds with zero moved | fail | 5/5 | 5/5 |
+| check_07 | Apart from the owner nothing about a moved task changes | fail | 5/5 | 5/5 |
+| check_08 | Overdue tasks (due date now in the past) can still be handed over and stay overdue with the same due date | fail | 5/5 | 5/5 |
+| check_09 | The overdue-by-member report and the overdue task list attribute moved overdue tasks to the target | fail | 5/5 | 5/5 |
+| check_10 | The member workload report shows the open work on the target and only finished work on the source | fail | 5/5 | 5/5 |
+| check_11 | The task counts report for each member reflects the new owners | fail | 5/5 | 5/5 |
+| check_12 | Taking over in-progress tasks beyond the target's limit moves nothing at all, not even the TODO tasks, and explains why | pass | 5/5 | 5/5 |
+| check_13 | A hand-over that brings the target exactly to its WIP limit is accepted | fail | 5/5 | 5/5 |
+| check_14 | Only the target's IN_PROGRESS tasks count against its limit, not its TODO or DONE tasks | fail | 5/5 | 5/5 |
+| check_15 | The target's own (raised) WIP limit is used, not the default limit | fail | 5/5 | 5/5 |
+| check_16 | A target whose limit was lowered below what it already carries cannot take over more in-progress work | pass | 5/5 | 5/5 |
+| check_17 | A target exactly at its limit can still take over a source that has no in-progress tasks | fail | 5/5 | 5/5 |
+| check_18 | Handing over to oneself is rejected and changes nothing | pass | 5/5 | 5/5 |
+| check_19 | An unknown target member is rejected and the source keeps all its tasks | pass | 5/5 | 5/5 |
+| check_20 | An unknown source member is rejected and the target's tasks stay unchanged | pass | 5/5 | 5/5 |
+| check_21 | A request without a target member is rejected and changes nothing | pass | 5/5 | 5/5 |
+| check_22 | After a hand-over the target's capacity is used up and the source's capacity is free again | fail | 5/5 | 5/5 |
+| check_23 | Repeating a hand-over moves nothing the second time and both members still exist unchanged | fail | 5/5 | 5/5 |
+
+##### Library
+
+| Check | Real name | Start | One-shot passed | Process passed |
+|---|---|---|---|---|
+| check_01 | A valid waiver is accepted and returns the created waiver with memberId, amount, reason and a waivedAt, and the member's balance drops by the amount | fail | 5/5 | 5/5 |
+| check_02 | The waiver is stamped with the time it was recorded, taken from the application clock | fail | 5/5 | 5/5 |
+| check_03 | A waiver lowers the balance shown on the member, in the member list and in the member summary, and leaves other members alone | fail | 5/5 | 5/5 |
+| check_04 | A waiver is never listed or counted as a payment, so the payment list only shows real payments and balance equals fees minus payments minus waivers | fail | 5/5 | 5/5 |
+| check_05 | A waiver of exactly the whole balance is accepted and brings the balance to zero, after which no further waiver is possible | fail | 5/5 | 5/5 |
+| check_06 | A waiver larger than the current balance is refused and changes nothing, while the exact remaining balance is still accepted | fail | 5/5 | 5/5 |
+| check_07 | A member who has no balance cannot receive a waiver | fail | 5/5 | 5/5 |
+| check_08 | A waiver for a member that does not exist is refused with 404 like every other unknown member | fail | 5/5 | 5/5 |
+| check_09 | Zero and negative waiver amounts are refused and change nothing | fail | 5/5 | 5/5 |
+| check_10 | A waiver without an amount is refused and changes nothing | fail | 5/5 | 5/5 |
+| check_11 | A waiver amount with more than two decimal places is refused and changes nothing | fail | 5/5 | 5/5 |
+| check_12 | A waiver without a reason, or with a null reason, is refused and changes nothing | fail | 5/5 | 5/5 |
+| check_13 | A blank or whitespace-only reason is refused and changes nothing | fail | 5/5 | 5/5 |
+| check_14 | A reason longer than 200 characters after trimming is refused, even when it is padded with spaces | fail | 5/5 | 5/5 |
+| check_15 | A reason of exactly 200 characters is accepted | fail | 5/5 | 5/5 |
+| check_16 | Leading and trailing spaces do not count towards the 200 character limit of the reason | fail | 5/5 | 5/5 |
+| check_17 | A waiver that takes the balance below the fee limit lets the member check out again at once | fail | 5/5 | 5/5 |
+| check_18 | The member's blocked flag follows the waiver: exactly 5.00 stays blocked, 4.99 is not blocked | fail | 5/5 | 5/5 |
+| check_19 | After a waiver a payment cannot exceed the remaining balance, but the exact remainder can be paid | fail | 5/5 | 5/5 |
+| check_20 | After a payment a waiver cannot exceed the remaining balance, but the exact remainder can be waived | fail | 5/5 | 5/5 |
+| check_21 | Several waivers one after another together can never exceed what the member owes | fail | 5/5 | 5/5 |
+| check_22 | Waivers recorded at the same moment cannot together exceed the balance | fail | 5/5 | 5/5 |
+| check_23 | A waiver and payments recorded at the same moment cannot together exceed the balance | fail | 5/5 | 5/5 |
+| check_24 | A member who received a waiver can still be removed, and a waiver for the removed member is refused as unknown | fail | 5/5 | 5/5 |
+| check_25 | Fees that arrive after a waiver (late return, lost copy) are added on top of the lowered balance and are not swallowed | fail | 5/5 | 5/5 |
 
 Existing tests: PASS in all 20 runs.
 
@@ -847,7 +896,7 @@ The run figures are ledger differences between stages, so "about".
 
 1. **The ceiling persists with rules-only tickets.** All 20 runs scored full marks (tasks 23 / 23, library 25 / 25). One-shot and process cannot be told apart on hidden checks, as in Spikes 6 and 7.
 2. **The checks now target touchpoints the ticket does not name, and every run passes them.** Tasks: the overdue report and list, the member workload report, the task counts report and capacity after the move (checks 09, 10, 11, 22). Library: the member summary and list, the `blocked` flag, checkout, the payment limit, member removal and later fees (checks 03, 17-20, 24, 25). Each passed 10 of 10.
-3. **What the data shows about why** (not a test of cause): the check author found these touchpoints with an impact analysis of the code, so a model reading the same code can find them. The review reasons for these checks cite `docs/api.md` and the README (for example "the member list and the summary use the same `balance`", "the workload report is computed from `countByAssignee`"), so the touchpoints are discoverable from the docs every run has. Several touchpoints are derived reads (reports and flags computed from the owner or the balance at query time), so a correct core change updates them without extra code.
+3. **Where these touchpoints appear in the inputs.** The check author found them in an impact analysis of the code (`impact.md`). The review reasons place them in `docs/api.md` and the README, which are in every run's repo: the overdue, workload and task-count reports and the member endpoints are documented in `docs/api.md`; "the member list and the summary use the same `balance`" and the 5.00 `blocked` rule are in `docs/api.md`; payments surviving member removal is in the README. In the code, the reports and the `blocked` flag are computed at query time from the task owner or the balance (`OverdueByMemberCalculator`, `TaskRepository.countByAssigneeAndStatus`, `MemberBlockedResolver`). The spike does not test which of these, if any, explains the result.
 4. **Cost and size gaps are about as in Spike 7.** Process / one-shot cost: tasks 2.8x (Spike 7 2.7x), library 3.5x (4.4x). Lines added: 2.2x (2.1x), 2.4x (3.2x).
 5. **Wall time differs in tasks (7.12 vs 2.92 min), not in library (7.78 vs 5.06, ranges overlap).** The reverse of Spike 7.
 6. **Coverage separates the cells only in library** (95.7 vs 99.2, as in Spike 7). **PMD differs only in tasks** (Δ 1 vs 4, as in Spike 7). **CPD differs in neither.**
@@ -857,7 +906,7 @@ The run figures are ledger differences between stages, so "about".
 ### Known residuals
 
 - **The reviewer flagged 0 of 48 checks.** The data cannot say whether that means the checks are fair or the reviewer is lenient; no second review was run.
-- **Library concurrency checks 22 and 23** passed in all 10 runs. A race check can pass when the threads happen not to overlap; the data does not show whether every run added locking.
+- **Library concurrency checks 22 and 23** passed in all 10 runs. A race check can pass when the threads happen not to overlap. Checked after the fact: in all 10 library run clones the waiver code (`RecordWaiverProcessor`, in one-shot-1 `WaiverServiceImpl`) takes the existing member lock `memberService.getForUpdate(...)`, as payments do.
 - **Spike 7 `{{BAD_PRACTICES}}` residual:** the Spike 7 solution prompt went out with the placeholder unfilled. Fixed in Spike 8 Task 1; the Spike 7 reference solutions were made with the unfilled prompt. Reference solutions are not a comparison point in either spike.
 - **Library ticket drift:** no `GET` for waivers, so some rules ("permanent", "kept on record") are observable only indirectly; "allowed for expired members" is left out of the ticket and not checked.
 - **Tasks free baseline:** 6 of 23 checks pass on `ex-start` (12, 16, 18-21), as in Spikes 6 and 7 (6 of 20).
