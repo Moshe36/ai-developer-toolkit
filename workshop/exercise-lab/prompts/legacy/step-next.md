@@ -1,1 +1,0 @@
-Step {{STEP}} of {{STEPS}}: continue with the next step of the same change, in the same way. Keep `mvn -q test` green, keep the API in the contract unchanged, do not simplify earlier work, and no git commands. When the step is done, stop and give a one-paragraph summary.

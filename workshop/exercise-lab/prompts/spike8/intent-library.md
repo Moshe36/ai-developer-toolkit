@@ -1,1 +1,0 @@
-Staff sometimes need to forgive part or all of a member's fees, for example when a book was returned late because the library was closed; let staff record a waiver with a reason, so the member's balance goes down without pretending money was paid.
