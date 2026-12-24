@@ -1,7 +1,16 @@
 # setup.ps1
-# Creates symlinks from tool config locations to this repo.
-# Run once per machine. Re-run to repair broken links.
+# Sets up the original tool links, VS Code settings, ripgrep and GitHub CLI, then prepares workshop frameworks.
+# -FrameworksOnly skips the original tool setup.
 # Requires Windows Developer Mode (Settings > System > Developer Mode) or admin privileges.
+
+param(
+    [switch]$WhatIf,
+    [switch]$FrameworksOnly,
+    [ValidateSet('native', 'moshe', 'superpowers', 'agentcraft', 'speckit')][string]$Framework,
+    [string]$SpecProject,
+    [ValidateSet('opencode', 'copilot')][string]$SpecIntegration = 'copilot',
+    [switch]$AllowSpecProjectChanges
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
@@ -29,11 +38,13 @@ function Get-DevModeEnabled {
     return $prop -and $key.AllowDevelopmentWithoutDevLicense -eq 1
 }
 
-$repo = $PSScriptRoot
+$repo = Get-ParentPath $PSScriptRoot
 $userHome = $env:USERPROFILE
 
 $copilotDir     = "$env:LOCALAPPDATA\github-copilot\intellij"
 $vsCodeSettings = "$env:APPDATA\Code\User\settings.json"
+$script:summary = [System.Collections.Generic.List[string]]::new()
+. "$PSScriptRoot\workshop-frameworks.ps1"
 
 $links = @(
     # Claude Code + OpenCode (reads ~/.claude as fallback)
@@ -53,6 +64,9 @@ $links = @(
 )
 
 function Write-Log($level, $message, $detail = $null) {
+    if ($level -in @("OK", "SKIP", "ERROR")) {
+        $script:summary.Add("$level - $message$(if ($detail) { ': ' + $detail })")
+    }
     $ts = Get-Date -Format "HH:mm:ss"
     $color = switch ($level) {
         "OK"     { "Green"  }
@@ -80,9 +94,9 @@ function Test-SymlinkPrivilege {
     if (-not $devMode -and -not $isAdmin) {
         Write-Log "ERROR" "Symlink creation requires Developer Mode or admin privileges." `
             "Enable via: Settings > System > Developer Mode, or re-run as Administrator."
-        Read-Host "`nPress Enter to exit"
-        exit 1
+        return $false
     }
+    return $true
 }
 
 function Remove-Existing($path) {
@@ -224,6 +238,70 @@ function Update-VSCodeSettings($settingsPath, $repo) {
     Write-Log "INFO" "commitMessageGeneration.instructions -> GIT_COMMIT.md"
 }
 
+function Prepare-FrameworkSource($name, $url, $destination) {
+    if (Test-Path -LiteralPath $destination) {
+        if (-not (Test-Path -LiteralPath (Join-Path $destination '.git'))) {
+            throw "Destination exists and is not a git checkout: $destination"
+        }
+        $origin = & git -C $destination remote get-url origin
+        if ($LASTEXITCODE -ne 0 -or $origin.TrimEnd('/') -ne $url.TrimEnd('/')) {
+            throw "Existing checkout has a different origin: $destination"
+        }
+        Write-Log 'SKIP' "$name source already present" $destination
+        return
+    }
+    New-Item -ItemType Directory -Force -Path (Get-ParentPath $destination) | Out-Null
+    & git clone --depth 1 -- $url $destination
+    if ($LASTEXITCODE -ne 0) { throw "git clone failed for $name (exit $LASTEXITCODE)" }
+    Write-Log 'OK' "$name source downloaded" $destination
+}
+
+function Prepare-WorkshopFrameworks {
+    $sources = Join-Path $userHome '.ai-developer-toolkit\frameworks'
+    foreach ($source in @(
+        @{ Name = 'Superpowers'; Url = 'https://github.com/obra/superpowers.git'; Directory = 'superpowers' },
+        @{ Name = 'Agentcraft'; Url = 'https://github.com/tom-dorofeyev/td-agentcraft-kit.git'; Directory = 'td-agentcraft-kit' },
+        @{ Name = 'Spec Kit'; Url = 'https://github.com/github/spec-kit.git'; Directory = 'spec-kit' }
+    )) {
+        try {
+            Prepare-FrameworkSource $source.Name $source.Url (Join-Path $sources $source.Directory)
+        } catch {
+            Write-Log 'ERROR' "$($source.Name) source" "$_"
+        }
+    }
+
+    try { Install-WorkshopCopilotPlugin } catch { Write-Log 'ERROR' 'Copilot Superpowers plugin' "$_" }
+
+    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+        Write-Log 'SKIP' 'Specify CLI' 'uv is not installed; see https://github.github.io/spec-kit/install/uv.html'
+    } elseif (Get-Command specify -ErrorAction SilentlyContinue) {
+        Write-Log 'SKIP' 'Specify CLI already on PATH'
+    } else {
+        try {
+            $specSource = Join-Path $sources 'spec-kit'
+            if (-not (Test-Path -LiteralPath (Join-Path $specSource 'pyproject.toml'))) { throw 'Spec Kit checkout unavailable' }
+            & uv tool install --from $specSource specify-cli
+            if ($LASTEXITCODE -ne 0) { throw "uv failed (exit $LASTEXITCODE)" }
+            Write-Log 'OK' 'Specify CLI installed from the official checkout'
+        } catch {
+            Write-Log 'ERROR' 'Specify CLI' "$_"
+        }
+    }
+}
+
+function Initialize-SpecProject($project, $integration) {
+    if (-not $AllowSpecProjectChanges) { throw 'Pass -AllowSpecProjectChanges after reviewing existing files; initialization can overwrite conflicting files.' }
+    if (-not (Test-Path -LiteralPath $project -PathType Container)) { throw "Project directory not found: $project" }
+    $specify = Get-Command specify -ErrorAction SilentlyContinue
+    if (-not $specify) { throw 'Specify CLI is not on PATH; open a new terminal after installing it.' }
+    Push-Location -LiteralPath $project
+    try {
+        & $specify.Source init --here --force --integration $integration
+        if ($LASTEXITCODE -ne 0) { throw "specify init failed (exit $LASTEXITCODE)" }
+        Write-Log 'OK' "Spec Kit initialized for $integration" $project
+    } finally { Pop-Location }
+}
+
 # --- Main ---
 
 Write-Host ""
@@ -231,39 +309,98 @@ Write-Host "  ai-developer-toolkit setup" -ForegroundColor Cyan
 Write-Host "  Repo: $repo"
 Write-Host ""
 
-Test-SymlinkPrivilege
+if ($WhatIf) {
+    Write-Host "  Dry run: no files, packages, or registry entries will be changed."
+    if ($Framework) {
+        Write-Host "  SWITCH managed OpenCode and Copilot CLI configuration to $Framework"
+        Write-Host "  MANIFEST $userHome\.ai-developer-toolkit\workshop-manifest.json"
+        return
+    }
+    if (-not $FrameworksOnly) {
+        foreach ($entry in $links) {
+            Write-Host "  LINK   $($entry.link) -> $($entry.target)"
+        }
+        Write-Host "  UPDATE $vsCodeSettings (if present)"
+        Write-Host "  INSTALL ripgrep in $repo\bin and add it to user PATH"
+        Write-Host "  INSTALL GitHub CLI via winget if missing"
+    }
+    Write-Host "  CLONE framework sources to $userHome\.ai-developer-toolkit\frameworks; install Specify CLI with uv if available"
+    Write-Host "  INSTALL Copilot Superpowers plugin, initially disabled, if absent"
+    if ($SpecProject) { Write-Host "  INIT Spec Kit in $SpecProject for $SpecIntegration (requires -AllowSpecProjectChanges)" }
+    return
+}
 
-foreach ($entry in $links) {
-    $link   = $entry.link
-    $target = $entry.target
+if ($Framework) {
+    try {
+        Switch-WorkshopFramework $Framework
+    } catch {
+        Write-Log 'ERROR' "Framework switch to $Framework" "$_"
+        exit 1
+    }
+    return
+}
 
-    if (-not (Test-Path -LiteralPath $target)) {
-        Write-Log "SKIP" (Get-LeafName $link) "target missing: $target"
-        continue
+if (-not $FrameworksOnly) {
+    try { Restore-WorkshopSetup } catch {
+        Write-Log "ERROR" "Restore workshop links to moshe" "$_"
+        exit 1
+    }
+    $canCreateSymlinks = Test-SymlinkPrivilege
+
+    foreach ($entry in $links) {
+        $link   = $entry.link
+        $target = $entry.target
+
+        if (-not (Test-Path -LiteralPath $target)) {
+            Write-Log "SKIP" (Get-LeafName $link) "target missing: $target"
+            continue
+        }
+
+        try {
+            $existing = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+            if ($existing -and $existing.LinkType -eq "SymbolicLink" -and $existing.Target -eq $target) {
+                Write-Log "SKIP" (Get-LeafName $link) "already linked to $target"
+                continue
+            }
+            if (-not $canCreateSymlinks) {
+                Write-Log "SKIP" (Get-LeafName $link) "symlink privilege unavailable"
+                continue
+            }
+            Remove-Existing $link
+            New-Symlink $link $target
+            Write-Log "OK" (Get-LeafName $link) "-> $target"
+        } catch {
+            Write-Log "ERROR" (Get-LeafName $link) "$_"
+        }
     }
 
-    Remove-Existing $link
-    New-Symlink $link $target
-    Write-Log "OK" (Get-LeafName $link) "-> $target"
+    Write-Host ""
+    Write-Log "INFO" "Configuring VS Code Copilot instructions..."
+    try { Update-VSCodeSettings $vsCodeSettings $repo } catch { Write-Log "ERROR" "VS Code settings" "$_" }
+
+    Write-Host ""
+    Write-Log "INFO" "Installing ripgrep..."
+    $binDir = "$repo\bin"
+    try { Install-Ripgrep $binDir } catch { Write-Log "ERROR" "ripgrep" "$_" }
+    try { Add-BinToUserPath $binDir } catch { Write-Log "ERROR" "user PATH" "$_" }
+
+    Write-Host ""
+    Write-Log "INFO" "Installing GitHub CLI..."
+    try { Install-GH } catch { Write-Log "ERROR" "GitHub CLI" "$_" }
 }
 
 Write-Host ""
-Write-Log "INFO" "Configuring VS Code Copilot instructions..."
-Update-VSCodeSettings $vsCodeSettings $repo
+Prepare-WorkshopFrameworks
+if ($SpecProject) {
+    try { Initialize-SpecProject $SpecProject $SpecIntegration } catch { Write-Log 'ERROR' 'Spec Kit project initialization' "$_" }
+}
 
 Write-Host ""
-Write-Log "INFO" "Installing ripgrep..."
-$binDir = "$repo\bin"
-Install-Ripgrep $binDir
-Add-BinToUserPath $binDir
-
-Write-Host ""
-Write-Log "INFO" "Installing GitHub CLI..."
-Install-GH
-
-Write-Host ""
-Write-Log "INFO" "Done. To update: git pull inside $repo"
+Write-Host "  Summary" -ForegroundColor Cyan
+foreach ($result in $script:summary) { Write-Host "  $result" }
+Write-Log "INFO" "To update: git pull inside $repo"
 Write-Host ""
 if ([Environment]::UserInteractive -and -not ([Console]::IsInputRedirected)) {
     Read-Host "Press Enter to exit"
 }
+if (@($script:summary | Where-Object { $_ -like 'ERROR -*' }).Count -gt 0) { exit 1 }
