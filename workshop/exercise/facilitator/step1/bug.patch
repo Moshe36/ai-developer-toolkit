@@ -1,0 +1,13 @@
+diff --git a/src/main/java/com/example/library/lending/service/FirstUnservedReservationSelector.java b/src/main/java/com/example/library/lending/service/FirstUnservedReservationSelector.java
+index e5f06b5..94b22c6 100644
+--- a/src/main/java/com/example/library/lending/service/FirstUnservedReservationSelector.java
++++ b/src/main/java/com/example/library/lending/service/FirstUnservedReservationSelector.java
+@@ -26,7 +26,7 @@ public class FirstUnservedReservationSelector implements HoldCandidateSelector {
+     @Override
+     @Transactional(readOnly = true)
+     public Optional<Long> nextMemberFor(Long bookId) {
+-        Set<Long> served = new HashSet<>(copies.findHeldForMemberIds(bookId, CopyStatus.HELD));
++        Set<Long> served = new HashSet<>(copies.findHeldForMemberIds(bookId, CopyStatus.HELD).stream().limit(1).toList());
+         for (Reservation reservation : reservations.findByBookIdOrderByIdAsc(bookId)) {
+             if (!served.contains(reservation.getMemberId())) {
+                 return Optional.of(reservation.getMemberId());

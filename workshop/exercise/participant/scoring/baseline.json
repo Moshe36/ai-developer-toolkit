@@ -1,0 +1,11 @@
+{
+  "Revision": "c4899d69a1969bb393fd8ebaa8320c1a54fb7da5",
+  "Format": [],
+  "CRAP": [],
+  "PMD": [
+    "src/main/java/com/example/library/fees/event/LateFeeIntegrityListener.java|UnnecessaryImport|Unused import 'java.math.BigDecimal'",
+    "src/main/java/com/example/library/fees/service/LateFeeHelper.java|UnnecessaryFullyQualifiedName|Unnecessary qualifier 'com.example.library.fees.service': 'MemberBalanceUtils' is already in scope because it is declared in the same package",
+    "src/main/java/com/example/library/membership/service/MemberServiceImpl.java|UnnecessaryImport|Duplicate import 'org.springframework.beans.factory.annotation.Autowired'"
+  ],
+  "ArchUnit": []
+}

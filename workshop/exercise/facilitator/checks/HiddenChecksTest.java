@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -39,6 +40,7 @@ import org.springframework.test.web.servlet.MvcResult;
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(HiddenChecksTest.HiddenClockConfig.class)
+@Tag("new-behaviour")
 class HiddenChecksTest {
 
     static final Instant START = Instant.parse("2026-12-03T08:51:55Z");
@@ -495,6 +497,7 @@ class HiddenChecksTest {
     }
 
     // Real name: A member who received a waiver can still be removed, and a waiver for the removed member is refused as unknown
+    @Tag("superseded-by-part2")
     @Test
     void check_24() throws Exception {
         long memberId = memberOwing15();

@@ -1,3 +1,2 @@
-workshop/exercise-lab/prompts/*.md text eol=lf
-workshop/exercises/**/*.bundle binary
-workshop/exercise-lab/prompts/spike8/* text eol=lf
+workshop/exercise/**/*.bundle binary
+workshop/exercise/**/*.patch -text

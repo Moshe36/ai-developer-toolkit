@@ -1,6 +1,6 @@
 # Tickets 2 and 3: facilitator notes
 
-Checked against `library-work` (HEAD `488ea0d`, read only). Waivers do not exist in the repo: no waiver classes, no `/waivers` route, no `waiv` text. Tickets 2 and 3 assume the part 1 result (`POST /members/{memberId}/waivers`, waivers in the balance on both paths). Reset point for part 2 = the part 1 solution.
+Checked against `library-work` (original HEAD `488ea0d`, read only, before the planted-bug history rewrite). Waivers do not exist in the repo: no waiver classes, no `/waivers` route, no `waiv` text. Tickets 2 and 3 assume the part 1 result (`POST /members/{memberId}/waivers`, waivers in the balance on both paths). Reset point for part 2 = the part 1 solution.
 
 ## ticket-2.md: Waiver history and closing a member account
 

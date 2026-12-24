@@ -4,6 +4,10 @@ All checks live in `src/test/java/com/example/library/integration/HiddenChecksTe
 
 Common setup: a member who owes exactly 15.00 is made through `POST /members`, `POST /books`, `POST /books/{bookId}/copies`, `POST /copies/{copyId}/checkout`, `POST /copies/{copyId}/lost` (replacement fee 15.00, `docs/api.md` section `POST /copies/{copyId}/lost`), and the balance is read from `GET /members/{memberId}`. Setup routes are listed only once per check as "setup" below.
 
+Part 1 `check_24` is tagged `superseded-by-part2`: it expects removal with 12.00 still owed. This is correct for part 1, but ticket 2 intentionally changes the rule to refuse removal while any balance remains. Once part 2 is applied, the scorer excludes this tag (for Maven Surefire: `-DexcludedGroups=superseded-by-part2`). Part 2 `check_08` covers refusal after a partial waiver and payment; `check_07` also checks the error code and unchanged balance.
+
+Baseline at `ex-start`: all 25 checks (`check_01`–`check_25`) fail and are tagged `new-behaviour` at class level; there are no `regression` checks. Tags on the class apply to every check, including `check_24`.
+
 Setup = `POST /members; POST /books; POST /books/{bookId}/copies; POST /copies/{copyId}/checkout; POST /copies/{copyId}/lost; GET /members/{memberId}`
 
 | Check | Real name | Routes | Rule | Targets (code path or collision) | Evidence | Why it is fair |

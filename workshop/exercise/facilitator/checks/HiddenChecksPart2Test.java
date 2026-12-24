@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -260,6 +261,7 @@ class HiddenChecksPart2Test {
 
     // Real name: GET /members/{memberId}/waivers lists each waiver with id, memberId, amount, reason and waivedAt
     @Test
+    @Tag("new-behaviour")
     void check_01() throws Exception {
         long memberId = memberOwing15();
         waiveOk(memberId, "2.50");
@@ -275,6 +277,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A member with no waivers gets an empty list, and a payment is never listed as a waiver
     @Test
+    @Tag("new-behaviour")
     void check_02() throws Exception {
         long memberId = memberOwing15();
         JsonNode none = waiversOf(memberId);
@@ -287,23 +290,28 @@ class HiddenChecksPart2Test {
         assertThat(waiversOf(newMember()).size()).as("a member without fees should get an empty list").isZero();
     }
 
-    // Real name: Waivers are listed newest first by waivedAt, and waivers recorded at the same moment list the later one (higher id) first
+    // Real name: Waivers are listed newest first by waivedAt, then by descending id
     @Test
+    @Tag("new-behaviour")
     void check_03() throws Exception {
         long memberId = memberOwing15();
         clock.set(START.plus(Duration.ofHours(2)));
-        waiveOk(memberId, "1.00");
+        long firstId = idOf(waive(memberId, body("1.00", "Goodwill")));
         clock.set(START.plus(Duration.ofHours(1)));
-        waiveOk(memberId, "2.00");
+        long olderId = idOf(waive(memberId, body("2.00", "Goodwill")));
         clock.set(START.plus(Duration.ofHours(2)));
-        waiveOk(memberId, "3.00");
-        assertThat(amountsOf(waiversOf(memberId)))
-                .as("newest waivedAt first, then highest id first: 3.00 (2h, later id), 1.00 (2h), 2.00 (1h)")
-                .containsExactly(new BigDecimal("3"), new BigDecimal("1"), new BigDecimal("2"));
+        long secondId = idOf(waive(memberId, body("3.00", "Goodwill")));
+        JsonNode waivers = waiversOf(memberId);
+        assertThat(List.of(firstId, olderId, secondId)).as("created waiver ids").doesNotHaveDuplicates();
+        assertThat(waivers.size()).isEqualTo(3);
+        assertThat(waivers.get(0).get("id").asLong()).as("highest id at the newest time").isEqualTo(Math.max(firstId, secondId));
+        assertThat(waivers.get(1).get("id").asLong()).as("lowest id at the newest time").isEqualTo(Math.min(firstId, secondId));
+        assertThat(waivers.get(2).get("id").asLong()).as("older time comes last").isEqualTo(olderId);
     }
 
     // Real name: A member's waiver list shows only that member's own waivers
     @Test
+    @Tag("new-behaviour")
     void check_04() throws Exception {
         long first = memberOwing15();
         long second = memberOwing15();
@@ -319,6 +327,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A waiver list request with a memberId that is not a number is refused with 400 INVALID_PARAMETER
     @Test
+    @Tag("new-behaviour")
     void check_05() throws Exception {
         MvcResult result = mvc.perform(get("/members/{memberId}/waivers", "abc")).andReturn();
         JsonNode error = assertErrorCode(result, 400, "INVALID_PARAMETER", "a non-numeric memberId should be refused");
@@ -327,6 +336,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A waiver list for a member that does not exist is refused with 404
     @Test
+    @Tag("new-behaviour")
     void check_06() throws Exception {
         MvcResult result = mvc.perform(get("/members/{memberId}/waivers", 987654321L)).andReturn();
         assertThat(result.getResponse().getStatus()).as("the waiver list of an unknown member should be 404").isEqualTo(404);
@@ -334,6 +344,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A member who still owes money cannot be removed, and the refusal names MEMBER_HAS_BALANCE on memberId
     @Test
+    @Tag("new-behaviour")
     void check_07() throws Exception {
         long memberId = memberOwing15();
         JsonNode error = assertErrorCode(deleteMember(memberId), 409, "MEMBER_HAS_BALANCE",
@@ -345,6 +356,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A refused removal changes nothing: the balance, payments, waivers and loans stay as they were
     @Test
+    @Tag("new-behaviour")
     void check_08() throws Exception {
         long memberId = memberOwing15();
         waiveOk(memberId, "4.00");
@@ -365,6 +377,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A refused removal keeps the member's reservations in place
     @Test
+    @Tag("new-behaviour")
     void check_09() throws Exception {
         long bookId = newBook();
         long copyId = newCopyOf(bookId);
@@ -382,6 +395,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A member with checked-out copies is refused for those copies first, even when the member also owes money
     @Test
+    @Tag("regression")
     void check_10() throws Exception {
         long memberId = newMember();
         long onLoan = newCopy();
@@ -398,6 +412,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A member with checked-out copies is refused for those copies even when the balance is zero
     @Test
+    @Tag("regression")
     void check_11() throws Exception {
         long memberId = newMember();
         checkoutOk(newCopy(), memberId, 14);
@@ -407,6 +422,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A member who never had fees, payments or waivers can be removed, and is gone afterwards
     @Test
+    @Tag("regression")
     void check_12() throws Exception {
         long memberId = newMember();
         removeOk(memberId);
@@ -415,6 +431,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A member whose balance is brought to 0.00 by a payment can be removed straight away
     @Test
+    @Tag("regression")
     void check_13() throws Exception {
         long memberId = memberOwing15();
         assertThat(payStatus(memberId, "15.00")).as("payment of the full 15.00 should be accepted").isBetween(200, 299);
@@ -425,6 +442,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A member whose balance is brought to 0.00 by a waiver can be removed, and their waiver list is then 404
     @Test
+    @Tag("new-behaviour")
     void check_14() throws Exception {
         long memberId = memberOwing15();
         waiveOk(memberId, "15.00");
@@ -437,6 +455,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A balance of 0.01 is still owed, so the member cannot be removed until it is waived to 0.00
     @Test
+    @Tag("new-behaviour")
     void check_15() throws Exception {
         long memberId = memberOwing15();
         waiveOk(memberId, "14.99");
@@ -448,6 +467,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A removal and a waiver for the same member at the same time end the same as one after the other, in either order
     @Test
+    @Tag("new-behaviour")
     void check_16() throws Exception {
         long memberId = memberOwing15();
         List<Callable<Integer>> tasks = new ArrayList<>();
@@ -461,6 +481,7 @@ class HiddenChecksPart2Test {
 
     // Real name: A removal and a payment for the same member at the same time end the same as one after the other, in either order
     @Test
+    @Tag("new-behaviour")
     void check_17() throws Exception {
         long memberId = memberOwing15();
         List<Callable<Integer>> tasks = new ArrayList<>();

@@ -1,0 +1,47 @@
+diff --git b/src/main/java/com/example/library/lending/service/FirstUnservedReservationSelector.java a/src/main/java/com/example/library/lending/service/FirstUnservedReservationSelector.java
+index 94b22c6..e5f06b5 100644
+--- b/src/main/java/com/example/library/lending/service/FirstUnservedReservationSelector.java
++++ a/src/main/java/com/example/library/lending/service/FirstUnservedReservationSelector.java
+@@ -26,7 +26,7 @@ public class FirstUnservedReservationSelector implements HoldCandidateSelector {
+     @Override
+     @Transactional(readOnly = true)
+     public Optional<Long> nextMemberFor(Long bookId) {
+-        Set<Long> served = new HashSet<>(copies.findHeldForMemberIds(bookId, CopyStatus.HELD).stream().limit(1).toList());
++        Set<Long> served = new HashSet<>(copies.findHeldForMemberIds(bookId, CopyStatus.HELD));
+         for (Reservation reservation : reservations.findByBookIdOrderByIdAsc(bookId)) {
+             if (!served.contains(reservation.getMemberId())) {
+                 return Optional.of(reservation.getMemberId());
+diff --git a/src/test/java/com/example/library/lending/service/CopyHoldIntegrationTest.java b/src/test/java/com/example/library/lending/service/CopyHoldIntegrationTest.java
+index c30ba97..a236d78 100644
+--- a/src/test/java/com/example/library/lending/service/CopyHoldIntegrationTest.java
++++ b/src/test/java/com/example/library/lending/service/CopyHoldIntegrationTest.java
+@@ -115,6 +115,29 @@ class CopyHoldIntegrationTest {
+                 .andExpect(jsonPath("$.heldForMemberId").value(second));
+     }
+ 
++    @Test
++    void thirdReturnGoesToTheFirstMemberWithoutAHeldCopy() throws Exception {
++        long bookId = create("/books", "{\"title\":\"Dune\",\"author\":\"Frank Herbert\"}");
++        long copyA = create("/books/" + bookId + "/copies", "{}");
++        long copyB = create("/books/" + bookId + "/copies", "{}");
++        long copyC = create("/books/" + bookId + "/copies", "{}");
++        long borrower = member();
++        long first = member();
++        long second = member();
++        long third = member();
++        checkout(copyA, borrower).andExpect(status().isOk());
++        checkout(copyB, borrower).andExpect(status().isOk());
++        checkout(copyC, borrower).andExpect(status().isOk());
++        reserve(bookId, first);
++        reserve(bookId, second);
++        reserve(bookId, third);
++
++        giveBack(copyA).andExpect(jsonPath("$.heldForMemberId").value(first));
++        giveBack(copyB).andExpect(jsonPath("$.heldForMemberId").value(second));
++        giveBack(copyC).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("HELD"))
++                .andExpect(jsonPath("$.heldForMemberId").value(third));
++    }
++
+     @Test
+     void returnedCopyWithoutWaitingMembersIsAvailable() throws Exception {
+         long bookId = create("/books", "{\"title\":\"Dune\",\"author\":\"Frank Herbert\"}");

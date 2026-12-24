@@ -1,6 +1,6 @@
 # Agentic Development Workshop: Guideline
 
-This is the source of truth for the workshop design. Other files (`workshop-plan.md`, the deck) are older and are aligned to this one, not the other way round.
+This is the source of truth for the workshop design. `workshop-plan.md` holds the exercise design, scoring and work order; the deck is aligned to both.
 
 ## 1. Goal
 
@@ -9,7 +9,7 @@ This is the source of truth for the workshop design. Other files (`workshop-plan
 Participants leave with:
 
 - **Understanding.** The old practices still hold, and they know how each one looks in an agentic workflow.
-- **Knowledge of the frameworks.** They know several frameworks that package these practices (Superpowers, Agentcraft, Moshe's stack-aware workflow, the harness's built-in tools) and have tried at least one. Nobody knows yet which framework is right, so we present the options and let people choose. The end goal is that the frameworks are installed on every participant's machine.
+- **Knowledge of the frameworks.** They know several frameworks that package these practices (Superpowers, Agentcraft, Moshe's stack-aware workflow, spec-driven development, the harness's built-in tools) and have tried at least one. Nobody knows yet which framework is right, so we present the options and let people choose. The end goal is that the frameworks are installed on every participant's machine.
 - **Confidence.** They know *what* they are doing and *why* it works, because they measured it themselves.
 
 ## 2. Audience
@@ -22,7 +22,7 @@ Participants leave with:
 
 ### One large exercise, in parts
 
-- One existing Spring Boot codebase. Brownfield, so a strong model can't one-shot it.
+- One existing Spring Boot codebase: a legacy library app organised by domain. Brownfield, with its own conventions and history.
 - The exercise is split into parts. Each chapter ends with the next part, which builds on the previous one.
 - The same exercise all day, so each chapter's result is comparable with the previous one. Participants who learn the exercise's tricks are trusted to keep going without feeding the answer to their agent.
 - React is out of scope for now. Once the Spring Boot flow works, it is ported to React.
@@ -36,11 +36,12 @@ Participants leave with:
 
 Participants run a scoring script themselves and get numbers for:
 
-- **Correctness:** hidden acceptance tests written in Gherkin (Tom's idea).
-- **Code quality and readability:** static analysis, such as complexity, lint and conventions.
-- **Cost:** tokens and money, through the company's **Activity Tracking Kit** (not yet verified in practice).
+- **Correctness:** hidden checks, written as JUnit tests, split into new behaviour and regression.
+- **Code quality and readability:** fixed checks (format, tests, ArchUnit, PMD, CRAP). Legacy violations are frozen as a baseline, so only new ones count.
+- **Process:** a 0–3 rubric, shared before the exercise.
+- **Cost:** tokens and money, read by the participant from the tool they used (OpenCode session export, Copilot CLI `/usage`) and passed to the script. The company's Activity Tracking Kit records neither.
 
-No anti-leak safeguards. They are not relevant here.
+Participants get `participant/`, including the hidden checks in `scoring/checks`, which `facilitator/New-ParticipantPack.ps1` copies there. No anti-leak safeguards are needed. Reference patches and notes stay in `workshop/exercise/facilitator/`. Details: `workshop-plan.md` section 4.
 
 ### Participant activation
 
@@ -50,17 +51,17 @@ No anti-leak safeguards. They are not relevant here.
 
 ## 4. Chapters
 
-The deck follows these chapters. Every chapter ends with an exercise-step slide (placeholder until the exercise is designed). Slide numbers below are the deck as of the restructure. No times go into the deck.
+The deck follows these chapters. Every chapter ends with an exercise-step slide (placeholder until the deck is filled in, `workshop-plan.md` work order item 10). Slide numbers below are the deck as of the restructure. No times go into the deck.
 
 | # | Chapter | Old-world practice | Deck slides | Exercise step | What participants measure |
 |---|---|---|---|---|---|
-| 0 | Opening and warm-up | — | 1–11 (incl. the exercise, scoring, step 0) | Run the first part in their usual style. No lecture about it; the score speaks for itself. | Baseline: correctness, quality, cost |
+| 0 | Opening and warm-up | — | 1–11 (incl. the exercise, scoring, step 0) | Step 0: part 1 (fee waivers), worked in their usual style. No lecture about it; the score speaks for itself. | Baseline: correctness, quality, cost |
 | — | Frameworks: the toolbox for the day | The whole process as a methodology | 12–22 (A–D, practice map, spec-driven development, choosing a model) | Not a separate step: participants may use any framework in any step | — |
-| 1 | Context | Knowing what your teammate knows; handoffs | 23–38 | Continue from a massive session, then a fresh session after a handoff | Tokens, cost and correctness, heavy vs. fresh session |
-| 2 | Requirements and design before code | Requirements, design review, planning | 39–53 | Brief, agent asks questions, plan, pair review of plans, implement the next part | Correctness and rework vs. the baseline |
-| 3 | Standards made reusable | Coding standards, onboarding a new hire | 54–66 | Write instructions or a skill for the codebase's conventions, then implement the next part | Quality with vs. without the skill |
-| 4 | Evaluations and deterministic checks | Testing, CI, code review, definition of done | 67–80 (incl. a deterministic check, how the score is computed, break the agent's code) | Write tests or Gherkin scenarios to break the agent's code, then add a hook or gate | "Who broke it?" on stage; scores after the gates are added |
-| 5 | Put it together, make it yours | — | 81–87 (make it yours, choose/adapt/apply, step 5, your scores, closing) | The last part with a framework of their choice | Their own scores vs. their warm-up (no class scoreboard) |
+| 1 | Context | Knowing what your teammate knows; handoffs | 23–38 | Step 1: planted bug. Trace it, explain the cause, fix it | Tokens, cost and correctness, heavy vs. fresh session |
+| 2 | Requirements and design before code | Requirements, design review, planning | 39–53 | Step 2: part 2 (waiver list, account closure). Clarify open questions and plan before code; pair review of plans | Correctness and rework vs. the baseline |
+| 3 | Standards made reusable | Coding standards, onboarding a new hire | 54–66 | Step 3: part 3 (account statement). Load the conventions first as instructions, a skill or `AGENTS.md`, then implement | Quality with vs. without the skill |
+| 4 | Evaluations and deterministic checks | Testing, CI, code review, definition of done | 67–80 (incl. a deterministic check, how the score is computed, break the agent's code) | Step 4: review five prepared diffs of ticket 1. Name each defect, then turn it into a test, ArchUnit rule or hook | "Who broke it?" on stage; scores after the gates are added |
+| 5 | Put it together, make it yours | — | 81–87 (make it yours, choose/adapt/apply, step 5, your scores, closing) | Step 5: redo your weakest step with a different framework | Their own scores on the redone step vs. the first attempt (no class scoreboard) |
 | — | Optional, if time allows | — | 88–112: buzzwords, future, toolbox, bonus, advanced evals (setup eval, more checks). 113–119: hidden backup of the old and merged Evals slides | — | — |
 
 Nothing is cut from the deck. Non-core sections sit after "Thank you" as optional material.
@@ -71,6 +72,7 @@ Nothing is cut from the deck. Non-core sections sit after "Thank you" as optiona
 - **B. Moshe's stack-aware workflow.** `grill-me` for clarification when useful, skills for our actual stack (`frontend-dev-guidelines`, `backend-dev-guidelines`), targeted agents and lean shared instructions. A separate workflow from Tom's.
 - **C. Superpowers** (github.com/obra/superpowers). A full process: brainstorming, worktree, plan, subagent-driven or inline execution, test-driven development, code review, finishing the branch. The human approves the design and the plan, and chooses how to finish.
 - **D. Tom's Agentcraft** (github.com/tom-dorofeyev/td-agentcraft-kit). Language-agnostic engineering standards enforced through specialist roles. `code-workflow` runs Builder, then scope review, then quality and architecture review, then Refactorer, then verification, **sequentially** in fresh sessions. Findings are tracked, with a five-cycle cap; `planner` and `implementer` handle larger tracked work.
+- **E. Spec-driven development** (Spec Kit, or a requirements → design → tasks flow). A framework option in every step, like the others.
 
 The frameworks overlap: Agentcraft also has a `grill-me` skill, and Superpowers also delegates. Compare how they handle decisions, context, scope and verification, not their names. Make the active framework explicit so a trial doesn't mix the mandatory instructions of two of them.
 
@@ -94,42 +96,43 @@ The frameworks overlap: Agentcraft also has a `grill-me` skill, and Superpowers 
 
 ## 9. Open items
 
-### 1. The exercise (next step, blocks most other items)
+### 1. The exercise (in progress, see `workshop-plan.md`)
 
-**Goal.** One existing Spring Boot service with one feature delivered in parts. Each part gives participants a place to apply the practice of the chapter just taught, and a score that shows whether the practice helped.
+**Goal.** One legacy Spring Boot library app, organised by domain, delivered in steps 0–5. Each step gives participants a place to apply the practice of the chapter just taught, and a score that shows whether the practice helped.
 
 **What the exercise must be**
 
 - **Brownfield.** Existing code with its own rules, tests and history. Strong models one-shot greenfield tasks, which teaches nothing.
-- **Not one-shottable, but fair.** A strong model given the task in one prompt should likely miss some hidden criteria. The misses must come from real engineering gaps (unclear requirements, existing conventions, interactions with existing behaviour, edge cases a good brief or plan would surface), never from tricks, puzzles or rules nobody could guess.
+- **Fair, not a one-shot trap.** No hidden stakeholder knowledge. Open questions are stated in the ticket; rules a check needs are in the ticket or the repo's docs.
 - **Hidden criteria tied to the scope.** Every hidden test checks behaviour that belongs to the part's stated goal. A participant who clarifies requirements, reads the code and plans well can reach them.
-- **Readable in a workshop.** Small enough that a participant can understand the codebase in minutes and judge the agent's code. Java 21, Spring Boot 3, standard layering (controller, service, repository), no exotic libraries.
-- **Room for quality to vary.** The task should allow both clean and messy solutions, so the quality score (complexity, CRAP, duplication, conventions) moves with how the participant worked.
-- **Parts build on each other.** Each part starts from the previous part's result. Provide a reset point per part so a participant who failed can continue.
+- **Readable in a workshop.** Small enough that a participant can understand the codebase in minutes and judge the agent's code. Java 21, Maven, Spring Boot 3, runs locally, layers inside each domain, no exotic libraries.
+- **Room for quality to vary.** The task should allow both clean and messy solutions, so the quality score (format, tests, ArchUnit, PMD, CRAP) moves with how the participant worked.
+- **Steps build on each other.** Each step starts from the previous step's result. After steps 0–3, the reference solution is released as a `solution/step-N` branch, so a participant who failed can continue.
 
-**Each part should exercise its chapter**
+**Each step exercises its chapter**
 
-| Part | Chapter | What the part needs |
+| Step | Chapter | What the step needs |
 |---|---|---|
-| 0 | Warm-up | A small, real change that back-and-forth prompting usually gets partly wrong |
-| 1 | Context | A task that continues earlier work, so a heavy session vs. a fresh session with a handoff gives different cost and results |
-| 2 | Requirements and design | Ambiguity a good brief and clarifying questions resolve; enough moving parts that a plan pays off |
-| 3 | Standards | Conventions in the codebase that an agent breaks unless told, and that an instruction or skill can capture |
-| 4 | Evaluations | Edge cases participants can find by writing scenarios, and a place to add a deterministic gate |
-| 5 | Put it together | A final part that combines the above, done with a chosen framework |
+| 0 | Warm-up | Part 1 (fee waivers): a small, real change that back-and-forth prompting usually gets partly wrong |
+| 1 | Context | A planted bug in lending, membership or catalog, found by tracing HTTP → service → policy across 2–3 classes. Not findable by grepping a word from the report |
+| 2 | Requirements and design | Part 2 (waiver list, account closure): open questions a good brief and clarifying questions resolve. Changes one part 1 rule on purpose |
+| 3 | Standards | Part 3 (account statement): conventions the agent breaks unless told, captured as instructions, a skill or `AGENTS.md` |
+| 4 | Evaluations | Five prepared diffs of ticket 1: four with one design defect each, one clean. Participants find the defects and add a test, ArchUnit rule or hook |
+| 5 | Put it together | Redo the weakest step with a different framework and compare |
+
+Step design, tickets and current state: `workshop-plan.md` sections 3 and 5.
 
 **Deliverables**
 
-- The domain and the starting codebase. `workshop/task-tracker/` is a candidate base; check what it already contains before reusing it.
-- The part briefs (what participants see) and their reset points.
-- Hidden acceptance tests in Gherkin and the Cucumber step definitions that run them.
-- The scoring script: correctness (hidden tests), quality (PMD, JaCoCo with a CRAP-score script), cost (Activity Tracking Kit).
-- The provided "heavy" session for part 1 (a session to load, or a large context file).
-- A pilot: run each part with a strong model in one shot and confirm it misses some hidden criteria, then with a good process and confirm it can pass.
+- The legacy library app and tickets in `workshop/exercise/participant/` (the hidden checks ship in its `scoring/checks`); hidden checks source, reference patches and notes in `workshop/exercise/facilitator/`.
+- Hidden checks as JUnit tests, tagged new behaviour or regression. No Gherkin or Cucumber.
+- The scoring command: one PowerShell script (`workshop-plan.md` section 4).
+- The heavy session for step 1 (a session to load, or a large context file). Not in the plan yet; confirm it is still wanted.
+- A model chain run through all steps with the real tickets and scoring, then a person pilot (`workshop-plan.md` section 7).
 
 ### 2. Measurement
 
-- Verify that the Activity Tracking Kit reports tokens and cost in both OpenCode and Copilot.
+- Verify the `/usage` figures and OpenCode's `session export` figures match what the participant passes to `-Tokens` and `-Cost` in both tools.
 
 ### 3. Deck
 

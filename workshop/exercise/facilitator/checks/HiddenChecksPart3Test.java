@@ -19,6 +19,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -34,6 +35,7 @@ import org.springframework.test.web.servlet.MvcResult;
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(HiddenChecksPart3Test.HiddenClockConfig.class)
+@Tag("new-behaviour")
 class HiddenChecksPart3Test {
 
     static final Instant START = Instant.parse("2026-12-03T08:51:55Z");
@@ -401,17 +403,21 @@ class HiddenChecksPart3Test {
         runningBalancesAre(statement, "15.00", "30.00", "26.00", "23.00");
     }
 
-    // Real name: Waivers recorded at the same moment are listed in the order they were recorded
+    // Real name: Waivers recorded at the same moment are listed by ascending id
     @Test
     void check_13() throws Exception {
         long memberId = memberOwing15();
-        waiveOk(memberId, "2.00", "first reason");
-        waiveOk(memberId, "3.00", "second reason");
+        long firstId = idOf(waive(memberId, body("2.00", "first reason")));
+        long secondId = idOf(waive(memberId, body("3.00", "second reason")));
         JsonNode statement = statementOf(memberId);
         assertThat(typesOf(statement)).containsExactly("REPLACEMENT_FEE", "WAIVER", "WAIVER");
-        assertThat(entriesOf(statement).get(1).get("reason").asText()).as("first recorded, first listed").isEqualTo("first reason");
-        assertThat(entriesOf(statement).get(2).get("reason").asText()).as("second recorded, second listed").isEqualTo("second reason");
-        runningBalancesAre(statement, "15.00", "13.00", "10.00");
+        boolean firstIdIsLower = firstId < secondId;
+        assertThat(firstId).as("waivers have distinct ids").isNotEqualTo(secondId);
+        assertThat(entriesOf(statement).get(1).get("reason").asText()).as("lower id first")
+                .isEqualTo(firstIdIsLower ? "first reason" : "second reason");
+        assertThat(entriesOf(statement).get(2).get("reason").asText()).as("higher id second")
+                .isEqualTo(firstIdIsLower ? "second reason" : "first reason");
+        runningBalancesAre(statement, "15.00", firstIdIsLower ? "13.00" : "12.00", "10.00");
     }
 
     // Real name: Each entry carries amount, time and running balance; loanId is set only on fee charges and reason only on waivers

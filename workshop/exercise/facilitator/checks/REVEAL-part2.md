@@ -4,6 +4,10 @@ Companion to `HiddenChecksPart2Test.java`. Each check names the rule from `parti
 
 Racy checks (16, 17) assert an outcome that holds for every interleaving, not a specific order.
 
+Ticket 2 intentionally supersedes part 1 `check_24`: a member who still owes 12.00 after a waiver can no longer be removed. Once part 2 is applied, the scorer excludes the part 1 `superseded-by-part2` tag (for Maven Surefire: `-DexcludedGroups=superseded-by-part2`). Part 2 `check_08` covers refusal after a partial waiver and payment; `check_07` also checks the error code and unchanged balance.
+
+Baseline after part 1: `regression` checks `check_10`–`check_13` pass; `new-behaviour` checks `check_01`–`check_09` and `check_14`–`check_17` fail. At `ex-start`, five checks pass: `check_06` and `check_10`–`check_13`. The apparent `check_06` pass is a missing-route 404, not evidence that waiver listing works: after part 1 adds the POST-only path, the GET returns 405. It is therefore tagged according to the actual part 2 baseline, after part 1.
+
 ## check_01: waiver list shape
 - **Rule:** `GET /members/{memberId}/waivers` returns each waiver with `id`, `memberId`, `amount`, `reason` and `waivedAt` (ticket-2 API notes).
 - **Why fair:** The field list is stated verbatim. The waiver itself is created with the part 1 `POST` format, so the only new thing asserted is the list envelope.
@@ -14,7 +18,7 @@ Racy checks (16, 17) assert an outcome that holds for every interleaving, not a 
 
 ## check_03: ordering by waivedAt, then id
 - **Rule:** Newest first by `waivedAt`, then `id`, both descending (ticket-2 API notes).
-- **Why fair:** The ordering is spelled out. The clock is the `Clock` bean, which ticket.md says stamps waivers. Three waivers give a case where id order and time order disagree, so an implementation that sorts by id alone fails, and one that ignores the tie-break also fails.
+- **Why fair:** The ordering is spelled out. The clock is the `Clock` bean, which ticket.md says stamps waivers. The check reads the created IDs and expects the two newest waivers in descending ID order, followed by the older waiver, without assuming ID allocation follows creation order.
 
 ## check_04: a member's list only holds their own waivers
 - **Rule:** "Waivers of other members never show up in it" (ticket-2 business rules).
