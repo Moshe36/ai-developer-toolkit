@@ -1,0 +1,1045 @@
+diff --git a/README.md b/README.md
+index a42b98e..995ca9e 100644
+--- a/README.md
++++ b/README.md
+@@ -6,7 +6,7 @@ A small Spring Boot REST backend for a library. It keeps track of books, the phy
+ 
+ - Create and list **books** (title and author, plus an optional ISBN and publication year). The list can be filtered with `GET /books?search=...` (case-insensitive partial match on title or author; blank means no filter).
+ - Edit (`PUT /books/{bookId}`) and remove (`DELETE /books/{bookId}`) books. Editing takes the same body and follows the same rules as creating; removal only works for a book without copies.
+-- Edit (`PUT /members/{memberId}`) and remove (`DELETE /members/{memberId}`) members. Editing follows the creation rules including the unique, case-insensitive email (a member may keep their own); removal only works while no copy is checked out to the member (`409 MEMBER_HAS_CHECKED_OUT_COPIES`).
++- Edit (`PUT /members/{memberId}`) and remove (`DELETE /members/{memberId}`) members. Editing follows the creation rules including the unique, case-insensitive email (a member may keep their own); removal only works while no copy is checked out to the member (`409 MEMBER_HAS_CHECKED_OUT_COPIES`) and while the member owes nothing (`409 MEMBER_HAS_BALANCE`).
+ - Add physical **copies** to a book. Each copy is `AVAILABLE`, `HELD`, `CHECKED_OUT` or `RETIRED`. A checked-out copy can be reported lost, which retires it and charges the borrower a replacement fee.
+ - Create and list **members** (name and email address).
+ - **Check out** an available copy to a member, and **return** a checked-out copy.
+@@ -30,7 +30,7 @@ Code is grouped by domain, then by layer. Each domain has `controller`, `service
+ - A book needs a non-blank title and author; a member needs a non-blank name and a valid email address.
+ - A book's ISBN is optional; when given it must be a valid ISBN-10 or ISBN-13 (hyphens and spaces ignored, stored without them) and unique across books (`409` otherwise). The publication year is optional; when given it must be a four-digit year not in the future (judged by the `Clock` bean). Both rules are checked by bean-validation annotations (`@ValidIsbn`, `@ValidPublicationYear`) and again in `BookServiceImpl`, which runs book creation through a `BookCreationChain` (`catalog.service`: year, ISBN format, ISBN uniqueness, in that order); ISBN schemes live in `catalog.service` (`IsbnScheme` and its implementations).
+ - Editing a book re-runs the field checks of creation (`BookUpdateChain` in `catalog.service`: year and ISBN format via the shared `BookCreationChainFactory.fieldSteps`, then ISBN ownership, so a book may keep its own ISBN but not take another's). Removing a book goes through the `BookRemovalRule` beans (`catalog.service`); `NoCopiesRemovalRule` gives `409 BOOK_HAS_COPIES` while the book has copies. Unknown books give `404`.
+-- Editing a member runs a `MemberUpdateChain` (`membership.service`: email key, then `EmailOwnershipStep`); removal goes through the `MemberRemovalRule` beans (`membership.service`; `NoCheckedOutCopiesRemovalRule` is in `catalog.service`). Unknown members give `404`.
++- Editing a member runs a `MemberUpdateChain` (`membership.service`: email key, then `EmailOwnershipStep`); removal goes through the `MemberRemovalRule` beans (`membership.service`; `NoCheckedOutCopiesRemovalRule` is in `catalog.service`, `NoOutstandingBalanceRemovalRule` in `fees.service`). Unknown members give `404`.
+ - Member email addresses are unique (compared case-insensitively). A duplicate gives `409`.
+ - A new copy always starts as `AVAILABLE`, and copies can only be added to an existing book.
+ - Only an `AVAILABLE` copy can be checked out; otherwise the request fails with `409`.
+@@ -80,6 +80,7 @@ Code is grouped by domain, then by layer. Each domain has `controller`, `service
+   now being fees minus payments, all in docs/api.md. Payments have no edit or delete route, the entity is `@Immutable`, and they
+   stay when their member is removed.
+ - Fee waivers (ticket "Fee waivers for members", `POST /members/{memberId}/waivers`, see [docs/api.md](docs/api.md)): new waiver classes in the `fees` domain (`fees.model.Waiver`, `fees.service`, `fees.dto`, `fees.event`, `fees.mapper`, `fees.repository`, `shared.audit`, `shared.errors`), built beside the payment ones and sharing nothing with its payments. `LibraryController.recordWaiver` -> `LibraryFacade.recordWaiver` -> `WaiverMapper.toCommand` -> `WaiverService.record` (`WaiverServiceImpl`) -> `RecordWaiverProcessor` (a `Processor<RecordWaiverCommand, Waiver>`). The processor takes the same member row lock as payments (`MemberService.getForUpdate`), so concurrent waivers and payments are serialised and together never exceed the balance; it applies the amount rules (the `PaymentAmountRule` table, also behind `@ValidWaiverAmount`) and the reason rules (`WaiverReasonRule`: not blank, at most 200 characters after stripping, also behind `@ValidWaiverReason`), compares the amount with `MemberBalanceService.balanceOf` (`WaiverExceedsBalanceException`, `409 WAIVER_EXCEEDS_BALANCE`, `field` `amount`, which also covers a member without balance), stores the `Waiver` at `Clock.instant()` with the stripped reason and publishes `WaiverRecordedEvent` (`WaiverBalanceIntegrityListener` `@Order(1)` aborts on a negative balance, `WaiverAuditListener` `@Order(2)`). `Waiver` is an `@Immutable` entity with the member as a plain id like `Payment`, so waivers have no edit or delete route and survive member removal. Both balance paths (`MemberBalanceServiceImpl` and `MemberBalanceServiceV2`) now give fees minus payments minus waivers through `WaiverLedgerService.totalWaivedFor` (`MemberBalanceCalculator.outstandingFor` receives the total credited), so the member `balance`, the member summary, the fee limit and `blocked` all see a waiver at once. `PaymentLedgerService` is untouched: a waiver is never counted or listed as money paid. Tests: `WaiverReasonRuleTest`, `RecordWaiverProcessorTest`, `WaiverListenersTest`, `WaiverLedgerServiceImplTest`, `WaiverControllerTest`, `WaiverIntegrationTest` (including borrowing again after a waiver and a concurrent waiver/payment race) and the waiver cases in the two balance service tests; `LibraryFacadeRenewMockTest` got the facade's two new constructor arguments.
++- Waiver history and closing a member account (ticket 2, see [docs/api.md](docs/api.md)): `GET /members/{memberId}/waivers` goes `LibraryController` -> `LibraryFacade.listWaivers` -> `WaiverServiceImpl.listForMember` -> `ListWaiversProcessor` (a `Processor<Long, List<Waiver>>`, unknown member `404` through `MemberService.getRequired`) -> `WaiverLedgerService.waiversOf`, ordered by `WaiverRepository.findByMemberIdOrderByWaivedAtDescIdDesc`. Removal gets a second `MemberRemovalRule`, `NoOutstandingBalanceRemovalRule` (`fees.service`, `@Order(2)`), which reads the balance through `MemberBalanceService` after `MemberServiceImpl.remove` has taken the member row lock, and refuses a balance above 0.00 with `MemberHasBalanceException` (`409 MEMBER_HAS_BALANCE`, `field` `memberId`). `NoCheckedOutCopiesRemovalRule` is now `@Order(1)`, so checked-out copies are still reported first. Both balance paths are covered by `MemberRemovalBalanceIntegrationTest` and `MemberRemovalBalanceV2IntegrationTest` (the shared cases and a concurrent removal against a waiver or payment of the whole 15.00 live in `AbstractMemberRemovalBalanceTestBase`); `ListWaiversProcessorTest`, `NoOutstandingBalanceRemovalRuleTest`, `WaiverHistoryIntegrationTest`, plus the list cases in `WaiverControllerTest` and `WaiverLedgerServiceImplTest`.
+ - Referencing a book, copy or member that does not exist gives `404`.
+ - Lost copies (ticket "Lost copies", `POST /copies/{copyId}/lost`, see [docs/api.md](docs/api.md)): `LibraryController.reportLost` -> `LibraryFacade.reportLost` -> `LendingService.reportLost` -> `LostCopyProcessor` (a `Processor<LostCommand, Copy>`). It locks the copy, applies the new `LOST` entry of the rule table (`CopyTransitionRules`, `library.lending.actions.LOST` in application.yml: requires `CHECKED_OUT`, result `RETIRED`, otherwise `409 COPY_NOT_CHECKED_OUT`, or `COPY_RETIRED` through the terminal-status rule), clears the loan fields and publishes a `LOST` `LendingEvent` for the borrower. It never calls `HoldService`, so a lost copy is not offered to the reservation queue. Because the copy leaves `CHECKED_OUT`, it no longer counts for the loan limit or the overdue block and the overdue report. `LoanHistoryListener` finds `LostLoanStrategy` (`lending.service`) in the registry, which closes the open loan through `LoanHistoryService.markLost` (`LateFeeHelper.settleLost`: `returnedAt` = now, `lateFee` 0.00, `lost` true, `replacementFee`). The fee comes from `ReplacementFeePolicy` (`ConfiguredReplacementFeePolicy`, `library.lending.lost-copy.replacement-fee`, 15.00, `LendingRulesProperties.LostCopyRule`). `Loan` has the new `lost` and `replacementFee` columns, shown on `LoanResponse` via `LoanMapper`. Both balance paths now count late fee plus replacement fee (`LoanRepository.sumChargesByMemberId`, formerly `sumLateFeesByMemberId`, and `LateFeeUtils.chargesOf` / `sumFees` for V2), so the fee shows in `balance`, can be paid through the payments endpoint and counts towards the fee limit. `LoanHistoryIntegrityListener` expects no open loan after `LOST`, and `LostCopyIntegrityListener` (`lending.event`, `@Order(10)`) checks that the newest loan is closed as lost with a fee and that the borrower's balance includes it, aborting the transaction otherwise. Tests: `LostCopyIntegrationTest`, `LostCopyProcessorTest`, `LostLoanStrategyTest`, `LostCopyIntegrityListenerTest`, `ConfiguredReplacementFeePolicyTest`, `LateFeeUtilsChargesTest`, and the lost cases in `CopyTransitionRulesTest`, `LoanHistoryIntegrityListenerTest` and `LoanHistoryControllerTest`.
+ - Renewing (`POST /copies/{copyId}/renew`): only a `CHECKED_OUT` copy can be renewed (`COPY_NOT_CHECKED_OUT`, or `COPY_RETIRED` for a retired one; both come from the `RENEW` entry of the rule table in `CopyTransitionRules`, which keeps the status `CHECKED_OUT`). `RenewProcessor` then asks the `RenewalPolicy` (`ConfiguredRenewalPolicy`, `library.lending.renewal` in application.yml: `max-renewals` 2, `extension-days` 14, `LendingRulesProperties.RenewalRule`) which refuses a third renewal with `409 RENEWAL_LIMIT_REACHED` and an overdue loan (`dueAt` strictly before the `Clock` bean's now, the same comparison as the overdue report) with `409 LOAN_OVERDUE`, in that order. A renewal sets `dueAt` to the current `dueAt` plus 14 days and increments `Copy.renewals` (shown as `renewals` on every copy response; returning a copy resets it to 0). It publishes a `RENEW` `LendingEvent` carrying the new due date: `DueDateIntegrityListener` expects a due date on checkout and renew events, `RenewLoanStrategy` (`lending.service`, via `LoanHistoryService.extend`) moves the open loan record's `dueAt`, and `LoanHistoryIntegrityListener` verifies it. Tests: `ConfiguredRenewalPolicyTest`, `RenewalConfigurationTest`, `LendingServiceImplRenewTest`, `RenewProcessorTest`, `RenewIntegrationTest` and the renew cases in the listener, rule-table and controller tests. Newer renewal tests sit beside those and share `AbstractRenewalTestBase` (unit, fixed clock and `buildCopy`) or `AbstractRenewalIntegrationTestBase` (MockMvc helpers): `RenewProcessorBaseClassTest`, `ConfiguredRenewalPolicyBaseClassTest`, `RenewBaseClassIntegrationTest`, and the Mockito-only `RenewLoanStrategyMockTest`, `LoanHistoryServiceImplExtendMockTest`, `LibraryFacadeRenewMockTest`.
+diff --git a/docs/api.md b/docs/api.md
+index 4a58550..459fded 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -145,9 +145,11 @@ Errors: `400` validation, or `memberId` is not a number; `404` member not found;
+ 
+ ### DELETE /members/{memberId}
+ 
+-Remove a member. Only a member with no copies checked out can be removed. Response `204 No Content` with an empty body.
++Remove a member. Only a member with no copies checked out and a `balance` of 0.00 can be removed. Response `204 No Content` with an empty body.
+ 
+-Errors: `400` `memberId` is not a number; `404` member not found; `409` member has copies checked out (`MEMBER_HAS_CHECKED_OUT_COPIES`).
++Errors: `400` `memberId` is not a number; `404` member not found; `409` member has copies checked out (`MEMBER_HAS_CHECKED_OUT_COPIES`), checked before the balance; `409` member still owes money, a `balance` above 0.00 (`MEMBER_HAS_BALANCE`, `field` is `memberId`). A refused removal changes nothing.
++
++Payments and waivers stay on record when a member is removed.
+ 
+ ### POST /members/{memberId}/payments
+ 
+@@ -189,6 +191,15 @@ Errors: `400` validation (`VALIDATION_FAILED`, `field` is `amount` for a missing
+ 
+ Waivers are permanent: they cannot be edited or deleted, and they stay on record if the member is removed. Waivers and payments recorded at the same moment for the same member are serialised, so together they never exceed what the member owes. Because the `balance` is lower at once, a member whose balance falls below 5.00 because of a waiver can check out again straight away.
+ 
++### GET /members/{memberId}/waivers
++
++List the member's waivers, newest first (by `waivedAt`, then `id`, both descending), in the format above. No waivers returns `[]`. Waivers are never listed among the payments. Response `200 OK`:
++```json
++[ { "id": 1, "memberId": 1, "amount": 0.75, "reason": "Book damaged in a flood", "waivedAt": "2026-12-03T08:51:55Z" } ]
++```
++
++Errors: `400` `memberId` is not a number (`INVALID_PARAMETER`); `404` member not found, including a removed member.
++
+ ### GET /members/{memberId}/summary
+ 
+ A member's current standing, computed at request time (expired holds are applied first). Response `200 OK`:
+@@ -327,7 +338,8 @@ Every error response has this shape:
+ | 409 | `EMAIL_ALREADY_USED` | A member with that email exists (`field` is `email`) |
+ | 409 | `ISBN_ALREADY_USED` | A book with that ISBN exists (`field` is `isbn`) |
+ | 409 | `BOOK_HAS_COPIES` | Removing a book that has copies |
+-| 409 | `MEMBER_HAS_CHECKED_OUT_COPIES` | Removing a member who has copies checked out |
++| 409 | `MEMBER_HAS_CHECKED_OUT_COPIES` | Removing a member who has copies checked out |
++| 409 | `MEMBER_HAS_BALANCE` | Removing a member whose balance is above 0.00 (`field` is `memberId`) |
+ | 409 | `PAYMENT_EXCEEDS_BALANCE` | Recording a payment larger than the member's balance (`field` is `amount`) |
+ | 409 | `WAIVER_EXCEEDS_BALANCE` | Recording a waiver larger than the member's balance (`field` is `amount`) |
+ | 409 | `COPY_NOT_AVAILABLE` | Checking out a copy that is already checked out |
+diff --git a/src/main/java/com/example/library/catalog/service/NoCheckedOutCopiesRemovalRule.java b/src/main/java/com/example/library/catalog/service/NoCheckedOutCopiesRemovalRule.java
+index 6819ec1..1b9b9c6 100644
+--- a/src/main/java/com/example/library/catalog/service/NoCheckedOutCopiesRemovalRule.java
++++ b/src/main/java/com/example/library/catalog/service/NoCheckedOutCopiesRemovalRule.java
+@@ -7,9 +7,11 @@ import com.example.library.shared.errors.ErrorCode;
+ import com.example.library.shared.errors.StateConflictException;
+ import com.example.library.catalog.repository.CopyRepository;
+ 
++import org.springframework.core.annotation.Order;
+ import org.springframework.stereotype.Component;
+ 
+ @Component
++@Order(1)
+ public class NoCheckedOutCopiesRemovalRule implements MemberRemovalRule {
+ 
+     private final CopyRepository copies;
+diff --git a/src/main/java/com/example/library/fees/config/MemberBalanceConstants.java b/src/main/java/com/example/library/fees/config/MemberBalanceConstants.java
+index 4227202..f171828 100644
+--- a/src/main/java/com/example/library/fees/config/MemberBalanceConstants.java
++++ b/src/main/java/com/example/library/fees/config/MemberBalanceConstants.java
+@@ -7,6 +7,7 @@ public final class MemberBalanceConstants {
+     public static final String V2_ENABLED_PROPERTY = "library.balance.v2-enabled";
+     public static final BigDecimal EMPTY_BALANCE = LateFeeConstants.NO_FEE;
+     public static final String INVALID_BALANCE_MESSAGE = "Member %d has an invalid balance: %s";
++    public static final String MEMBER_HAS_BALANCE_MESSAGE = "Member %d owes %s and cannot be removed.";
+ 
+     private MemberBalanceConstants() {
+     }
+diff --git a/src/main/java/com/example/library/fees/repository/WaiverRepository.java b/src/main/java/com/example/library/fees/repository/WaiverRepository.java
+index 8b7dc6a..2642489 100644
+--- a/src/main/java/com/example/library/fees/repository/WaiverRepository.java
++++ b/src/main/java/com/example/library/fees/repository/WaiverRepository.java
+@@ -1,6 +1,7 @@
+ package com.example.library.fees.repository;
+ 
+ import java.math.BigDecimal;
++import java.util.List;
+ 
+ import com.example.library.fees.model.Waiver;
+ 
+@@ -10,6 +11,8 @@ import org.springframework.data.repository.query.Param;
+ 
+ public interface WaiverRepository extends JpaRepository<Waiver, Long> {
+ 
++    List<Waiver> findByMemberIdOrderByWaivedAtDescIdDesc(Long memberId);
++
+     /** Sum of everything waived for the member; null when there is no waiver. */
+     @Query("select sum(w.amount) from Waiver w where w.memberId = :memberId")
+     BigDecimal sumAmountByMemberId(@Param("memberId") Long memberId);
+diff --git a/src/main/java/com/example/library/fees/service/ListWaiversProcessor.java b/src/main/java/com/example/library/fees/service/ListWaiversProcessor.java
+new file mode 100644
+index 0000000..d2c3186
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/service/ListWaiversProcessor.java
+@@ -0,0 +1,30 @@
++package com.example.library.fees.service;
++
++import java.util.List;
++
++import com.example.library.fees.model.Waiver;
++import com.example.library.shared.service.Processor;
++import com.example.library.membership.service.MemberService;
++
++import org.springframework.stereotype.Component;
++import org.springframework.transaction.annotation.Transactional;
++
++/** Lists a member's waivers, newest first; an unknown member is a 404 rather than an empty list. */
++@Component
++public class ListWaiversProcessor implements Processor<Long, List<Waiver>> {
++
++    private final MemberService memberService;
++    private final WaiverLedgerService ledger;
++
++    public ListWaiversProcessor(MemberService memberService, WaiverLedgerService ledger) {
++        this.memberService = memberService;
++        this.ledger = ledger;
++    }
++
++    @Override
++    @Transactional(readOnly = true)
++    public List<Waiver> process(Long memberId) {
++        memberService.getRequired(memberId);
++        return ledger.waiversOf(memberId);
++    }
++}
+diff --git a/src/main/java/com/example/library/fees/service/MemberBalanceUtils.java b/src/main/java/com/example/library/fees/service/MemberBalanceUtils.java
+index 45f6e3f..171739d 100644
+--- a/src/main/java/com/example/library/fees/service/MemberBalanceUtils.java
++++ b/src/main/java/com/example/library/fees/service/MemberBalanceUtils.java
+@@ -32,6 +32,10 @@ public final class MemberBalanceUtils {
+         return balance != null && balance.signum() >= 0;
+     }
+ 
++    public static boolean hasOutstandingBalance(BigDecimal balance) {
++        return balance.signum() > 0;
++    }
++
+     /** Returns the balance when valid, otherwise fails with the member's id in the message. */
+     public static BigDecimal requireValid(Member member, BigDecimal balance) {
+         if (!isValid(balance)) {
+diff --git a/src/main/java/com/example/library/fees/service/NoOutstandingBalanceRemovalRule.java b/src/main/java/com/example/library/fees/service/NoOutstandingBalanceRemovalRule.java
+new file mode 100644
+index 0000000..1702023
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/service/NoOutstandingBalanceRemovalRule.java
+@@ -0,0 +1,30 @@
++package com.example.library.fees.service;
++
++import java.math.BigDecimal;
++
++import com.example.library.membership.model.Member;
++import com.example.library.membership.service.MemberRemovalRule;
++import com.example.library.shared.errors.MemberHasBalanceException;
++
++import org.springframework.core.annotation.Order;
++import org.springframework.stereotype.Component;
++
++/** Runs after the checked-out copies rule, so a member with copies out is refused for those first. */
++@Component
++@Order(2)
++public class NoOutstandingBalanceRemovalRule implements MemberRemovalRule {
++
++    private final MemberBalanceService balances;
++
++    public NoOutstandingBalanceRemovalRule(MemberBalanceService balances) {
++        this.balances = balances;
++    }
++
++    @Override
++    public void verify(Member member) {
++        BigDecimal balance = balances.balanceOf(member.getId());
++        if (MemberBalanceUtils.hasOutstandingBalance(balance)) {
++            throw new MemberHasBalanceException(member.getId(), balance);
++        }
++    }
++}
+diff --git a/src/main/java/com/example/library/fees/service/WaiverLedgerService.java b/src/main/java/com/example/library/fees/service/WaiverLedgerService.java
+index 94cb543..a28a5eb 100644
+--- a/src/main/java/com/example/library/fees/service/WaiverLedgerService.java
++++ b/src/main/java/com/example/library/fees/service/WaiverLedgerService.java
+@@ -1,10 +1,16 @@
+ package com.example.library.fees.service;
+ 
+ import java.math.BigDecimal;
++import java.util.List;
++
++import com.example.library.fees.model.Waiver;
+ 
+ /** Read side of the fee waivers recorded for members. */
+ public interface WaiverLedgerService {
+ 
+     /** Total of the member's waivers with two decimals; {@code 0.00} when there is none. */
+     BigDecimal totalWaivedFor(Long memberId);
++
++    /** The member's waivers, newest first. */
++    List<Waiver> waiversOf(Long memberId);
+ }
+diff --git a/src/main/java/com/example/library/fees/service/WaiverLedgerServiceImpl.java b/src/main/java/com/example/library/fees/service/WaiverLedgerServiceImpl.java
+index 5325ec6..41395bb 100644
+--- a/src/main/java/com/example/library/fees/service/WaiverLedgerServiceImpl.java
++++ b/src/main/java/com/example/library/fees/service/WaiverLedgerServiceImpl.java
+@@ -1,12 +1,13 @@
+ package com.example.library.fees.service;
+ 
+ import java.math.BigDecimal;
+-
++import java.util.List;
+ 
+ import org.springframework.stereotype.Service;
+ import org.springframework.transaction.annotation.Transactional;
+ 
+ import com.example.library.fees.config.WaiverConstants;
++import com.example.library.fees.model.Waiver;
+ import com.example.library.fees.repository.WaiverRepository;
+ 
+ @Service
+@@ -27,4 +28,9 @@ public class WaiverLedgerServiceImpl implements WaiverLedgerService {
+         }
+         return LateFeeUtils.exactScale(sum);
+     }
++
++    @Override
++    public List<Waiver> waiversOf(Long memberId) {
++        return waivers.findByMemberIdOrderByWaivedAtDescIdDesc(memberId);
++    }
+ }
+diff --git a/src/main/java/com/example/library/fees/service/WaiverService.java b/src/main/java/com/example/library/fees/service/WaiverService.java
+index ff89816..b16dc6d 100644
+--- a/src/main/java/com/example/library/fees/service/WaiverService.java
++++ b/src/main/java/com/example/library/fees/service/WaiverService.java
+@@ -1,6 +1,7 @@
+ package com.example.library.fees.service;
+ 
+ import java.math.BigDecimal;
++import java.util.List;
+ 
+ import com.example.library.fees.model.Waiver;
+ 
+@@ -8,4 +9,7 @@ public interface WaiverService {
+ 
+     /** Forgives part or all of the member's balance; there is deliberately no way to change or remove a waiver. */
+     Waiver record(Long memberId, BigDecimal amount, String reason);
++
++    /** The member's waivers, newest first. */
++    List<Waiver> listForMember(Long memberId);
+ }
+diff --git a/src/main/java/com/example/library/fees/service/WaiverServiceImpl.java b/src/main/java/com/example/library/fees/service/WaiverServiceImpl.java
+index 583446d..ac2d0c3 100644
+--- a/src/main/java/com/example/library/fees/service/WaiverServiceImpl.java
++++ b/src/main/java/com/example/library/fees/service/WaiverServiceImpl.java
+@@ -1,6 +1,7 @@
+ package com.example.library.fees.service;
+ 
+ import java.math.BigDecimal;
++import java.util.List;
+ 
+ import com.example.library.fees.model.Waiver;
+ import com.example.library.shared.service.Processor;
+@@ -13,9 +14,12 @@ import org.springframework.transaction.annotation.Transactional;
+ public class WaiverServiceImpl implements WaiverService {
+ 
+     private final Processor<RecordWaiverCommand, Waiver> recordProcessor;
++    private final Processor<Long, List<Waiver>> listProcessor;
+ 
+-    public WaiverServiceImpl(Processor<RecordWaiverCommand, Waiver> recordProcessor) {
++    public WaiverServiceImpl(Processor<RecordWaiverCommand, Waiver> recordProcessor,
++            Processor<Long, List<Waiver>> listProcessor) {
+         this.recordProcessor = recordProcessor;
++        this.listProcessor = listProcessor;
+     }
+ 
+     @Override
+@@ -23,4 +27,10 @@ public class WaiverServiceImpl implements WaiverService {
+     public Waiver record(Long memberId, BigDecimal amount, String reason) {
+         return recordProcessor.process(new RecordWaiverCommand(memberId, amount, reason));
+     }
++
++    @Override
++    @Transactional(readOnly = true)
++    public List<Waiver> listForMember(Long memberId) {
++        return listProcessor.process(memberId);
++    }
+ }
+diff --git a/src/main/java/com/example/library/membership/config/MemberConstants.java b/src/main/java/com/example/library/membership/config/MemberConstants.java
+index ca391b7..0f4d8c2 100644
+--- a/src/main/java/com/example/library/membership/config/MemberConstants.java
++++ b/src/main/java/com/example/library/membership/config/MemberConstants.java
+@@ -3,6 +3,7 @@ package com.example.library.membership.config;
+ public final class MemberConstants {
+ 
+     public static final String FIELD_EMAIL = "email";
++    public static final String FIELD_MEMBER_ID = "memberId";
+ 
+     private MemberConstants() {
+     }
+diff --git a/src/main/java/com/example/library/shared/controller/LibraryController.java b/src/main/java/com/example/library/shared/controller/LibraryController.java
+index 2b64381..cbe2ce6 100644
+--- a/src/main/java/com/example/library/shared/controller/LibraryController.java
++++ b/src/main/java/com/example/library/shared/controller/LibraryController.java
+@@ -148,6 +148,11 @@ public class LibraryController {
+         return facade.recordWaiver(memberId, request);
+     }
+ 
++    @GetMapping(path = WaiverConstants.MEMBER_WAIVERS_PATH, produces = MediaType.APPLICATION_JSON_VALUE)
++    public List<WaiverResponse> listWaivers(@PathVariable Long memberId) {
++        return facade.listWaivers(memberId);
++    }
++
+     @GetMapping(path = "/members", produces = MediaType.APPLICATION_JSON_VALUE)
+     public List<MemberResponse> listMembers() {
+         return facade.listMembers();
+diff --git a/src/main/java/com/example/library/shared/errors/ErrorCode.java b/src/main/java/com/example/library/shared/errors/ErrorCode.java
+index 2beea06..d59ba28 100644
+--- a/src/main/java/com/example/library/shared/errors/ErrorCode.java
++++ b/src/main/java/com/example/library/shared/errors/ErrorCode.java
+@@ -11,6 +11,7 @@ public enum ErrorCode {
+     ISBN_ALREADY_USED(HttpStatus.CONFLICT),
+     BOOK_HAS_COPIES(HttpStatus.CONFLICT),
+     MEMBER_HAS_CHECKED_OUT_COPIES(HttpStatus.CONFLICT),
++    MEMBER_HAS_BALANCE(HttpStatus.CONFLICT),
+     COPY_NOT_AVAILABLE(HttpStatus.CONFLICT),
+     COPY_NOT_CHECKED_OUT(HttpStatus.CONFLICT),
+     COPY_RETIRED(HttpStatus.CONFLICT),
+diff --git a/src/main/java/com/example/library/shared/errors/MemberHasBalanceException.java b/src/main/java/com/example/library/shared/errors/MemberHasBalanceException.java
+new file mode 100644
+index 0000000..dbc1359
+--- /dev/null
++++ b/src/main/java/com/example/library/shared/errors/MemberHasBalanceException.java
+@@ -0,0 +1,15 @@
++package com.example.library.shared.errors;
++
++import java.math.BigDecimal;
++
++import com.example.library.fees.config.MemberBalanceConstants;
++import com.example.library.membership.config.MemberConstants;
++
++public class MemberHasBalanceException extends StateConflictException {
++
++    public MemberHasBalanceException(Long memberId, BigDecimal balance) {
++        super(ErrorCode.MEMBER_HAS_BALANCE,
++                MemberBalanceConstants.MEMBER_HAS_BALANCE_MESSAGE.formatted(memberId, balance.toPlainString()),
++                MemberConstants.FIELD_MEMBER_ID);
++    }
++}
+diff --git a/src/main/java/com/example/library/shared/service/LibraryFacade.java b/src/main/java/com/example/library/shared/service/LibraryFacade.java
+index 976fc91..6e0c1a8 100644
+--- a/src/main/java/com/example/library/shared/service/LibraryFacade.java
++++ b/src/main/java/com/example/library/shared/service/LibraryFacade.java
+@@ -246,6 +246,11 @@ public class LibraryFacade {
+         return paymentService.listForMember(memberId).stream().map(paymentMapper::toResponse).toList();
+     }
+ 
++    @Transactional(readOnly = true)
++    public List<WaiverResponse> listWaivers(Long memberId) {
++        return waiverService.listForMember(memberId).stream().map(waiverMapper::toResponse).toList();
++    }
++
+     @ExpiresHolds
+     public CopyResponse checkout(Long copyId, CheckoutRequest request) {
+         return copyMapper.toResponse(lendingService.checkout(copyId, request.memberId(), request.loanDays()));
+diff --git a/src/test/java/com/example/library/fees/service/ListWaiversProcessorTest.java b/src/test/java/com/example/library/fees/service/ListWaiversProcessorTest.java
+new file mode 100644
+index 0000000..a196214
+--- /dev/null
++++ b/src/test/java/com/example/library/fees/service/ListWaiversProcessorTest.java
+@@ -0,0 +1,44 @@
++package com.example.library.fees.service;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
++import static org.mockito.Mockito.when;
++
++import java.util.List;
++
++import com.example.library.fees.model.Waiver;
++import com.example.library.shared.errors.ErrorCode;
++import com.example.library.shared.errors.LibraryException;
++import com.example.library.shared.errors.ResourceNotFoundException;
++import com.example.library.membership.service.MemberService;
++
++import org.junit.jupiter.api.Test;
++
++class ListWaiversProcessorTest {
++
++    private final MemberService memberService = mock(MemberService.class);
++    private final WaiverLedgerService ledger = mock(WaiverLedgerService.class);
++    private final ListWaiversProcessor processor = new ListWaiversProcessor(memberService, ledger);
++
++    @Test
++    void returnsTheLedgerOrderForAKnownMember() {
++        Waiver newer = new Waiver();
++        Waiver older = new Waiver();
++        when(ledger.waiversOf(3L)).thenReturn(List.of(newer, older));
++
++        assertThat(processor.process(3L)).containsExactly(newer, older);
++        verify(memberService).getRequired(3L);
++    }
++
++    @Test
++    void unknownMemberIsNotFoundAndTheLedgerIsNotAsked() {
++        when(memberService.getRequired(3L)).thenThrow(new ResourceNotFoundException("Member", 3L));
++
++        assertThatThrownBy(() -> processor.process(3L)).isInstanceOfSatisfying(LibraryException.class,
++                e -> assertThat(e.getCode()).isEqualTo(ErrorCode.NOT_FOUND));
++        verify(ledger, never()).waiversOf(3L);
++    }
++}
+diff --git a/src/test/java/com/example/library/fees/service/MemberBalanceIntegrationTest.java b/src/test/java/com/example/library/fees/service/MemberBalanceIntegrationTest.java
+index 01037b4..3f9de08 100644
+--- a/src/test/java/com/example/library/fees/service/MemberBalanceIntegrationTest.java
++++ b/src/test/java/com/example/library/fees/service/MemberBalanceIntegrationTest.java
+@@ -149,6 +149,8 @@ class MemberBalanceIntegrationTest {
+         checkout(copyId, memberId);
+         returnAfter(copyId, Duration.ofDays(5));
+ 
++        mvc.perform(post("/members/" + memberId + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":1.00}")).andExpect(status().isCreated());
+         mvc.perform(delete("/members/" + memberId)).andExpect(status().isNoContent());
+         mvc.perform(get("/members/" + memberId)).andExpect(status().isNotFound());
+ 
+@@ -171,7 +173,9 @@ class MemberBalanceIntegrationTest {
+ 
+         assertThat(balanceOf(memberId)).isEqualByComparingTo("0.25");
+ 
++        mvc.perform(post("/members/" + memberId + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":0.25}")).andExpect(status().isCreated());
+         mvc.perform(delete("/members/" + memberId)).andExpect(status().isNoContent());
+-        assertThat(payments.findByMemberIdOrderByPaidAtDescIdDesc(memberId)).hasSize(1);
++        assertThat(payments.findByMemberIdOrderByPaidAtDescIdDesc(memberId)).hasSize(2);
+     }
+ }
+diff --git a/src/test/java/com/example/library/fees/service/MemberBalanceV2IntegrationTest.java b/src/test/java/com/example/library/fees/service/MemberBalanceV2IntegrationTest.java
+index 9977edb..d1111d0 100644
+--- a/src/test/java/com/example/library/fees/service/MemberBalanceV2IntegrationTest.java
++++ b/src/test/java/com/example/library/fees/service/MemberBalanceV2IntegrationTest.java
+@@ -151,6 +151,8 @@ class MemberBalanceV2IntegrationTest {
+         checkout(copyId, memberId);
+         returnAfter(copyId, Duration.ofDays(5));
+ 
++        mvc.perform(post("/members/" + memberId + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":1.00}")).andExpect(status().isCreated());
+         mvc.perform(delete("/members/" + memberId)).andExpect(status().isNoContent());
+         mvc.perform(get("/members/" + memberId)).andExpect(status().isNotFound());
+ 
+@@ -173,7 +175,9 @@ class MemberBalanceV2IntegrationTest {
+ 
+         assertThat(balanceOf(memberId)).isEqualByComparingTo("0.25");
+ 
++        mvc.perform(post("/members/" + memberId + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":0.25}")).andExpect(status().isCreated());
+         mvc.perform(delete("/members/" + memberId)).andExpect(status().isNoContent());
+-        assertThat(payments.findByMemberIdOrderByPaidAtDescIdDesc(memberId)).hasSize(1);
++        assertThat(payments.findByMemberIdOrderByPaidAtDescIdDesc(memberId)).hasSize(2);
+     }
+ }
+diff --git a/src/test/java/com/example/library/fees/service/NoOutstandingBalanceRemovalRuleTest.java b/src/test/java/com/example/library/fees/service/NoOutstandingBalanceRemovalRuleTest.java
+new file mode 100644
+index 0000000..cf2abec
+--- /dev/null
++++ b/src/test/java/com/example/library/fees/service/NoOutstandingBalanceRemovalRuleTest.java
+@@ -0,0 +1,44 @@
++package com.example.library.fees.service;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.api.Assertions.assertThatCode;
++import static org.assertj.core.api.Assertions.assertThatThrownBy;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import java.math.BigDecimal;
++
++import com.example.library.membership.model.Member;
++import com.example.library.shared.errors.ErrorCode;
++import com.example.library.shared.errors.LibraryException;
++
++import org.junit.jupiter.api.Test;
++
++class NoOutstandingBalanceRemovalRuleTest {
++
++    private final MemberBalanceService balances = mock(MemberBalanceService.class);
++    private final NoOutstandingBalanceRemovalRule rule = new NoOutstandingBalanceRemovalRule(balances);
++
++    private static Member memberWithId(long id) {
++        Member member = new Member();
++        member.setId(id);
++        return member;
++    }
++
++    @Test
++    void memberWithZeroBalanceCanBeRemoved() {
++        when(balances.balanceOf(3L)).thenReturn(new BigDecimal("0.00"));
++
++        assertThatCode(() -> rule.verify(memberWithId(3L))).doesNotThrowAnyException();
++    }
++
++    @Test
++    void memberOwingAnyAmountIsRefusedWithTheMemberIdAsField() {
++        when(balances.balanceOf(3L)).thenReturn(new BigDecimal("0.01"));
++
++        assertThatThrownBy(() -> rule.verify(memberWithId(3L))).isInstanceOfSatisfying(LibraryException.class, e -> {
++            assertThat(e.getCode()).isEqualTo(ErrorCode.MEMBER_HAS_BALANCE);
++            assertThat(e.getField()).isEqualTo("memberId");
++        });
++    }
++}
+diff --git a/src/test/java/com/example/library/fees/service/PaymentIntegrationTest.java b/src/test/java/com/example/library/fees/service/PaymentIntegrationTest.java
+index 8d57d3f..c4afe72 100644
+--- a/src/test/java/com/example/library/fees/service/PaymentIntegrationTest.java
++++ b/src/test/java/com/example/library/fees/service/PaymentIntegrationTest.java
+@@ -219,9 +219,10 @@ class PaymentIntegrationTest {
+     void removedMembersPaymentsStayInTheLedgerButTheListIsNotFound() throws Exception {
+         long memberId = memberOwingOneUnit();
+         pay(memberId, "{\"amount\":0.10}").andExpect(status().isCreated());
++        pay(memberId, "{\"amount\":0.90}").andExpect(status().isCreated());
+         mvc.perform(delete("/members/" + memberId)).andExpect(status().isNoContent());
+ 
+         mvc.perform(get("/members/" + memberId + "/payments")).andExpect(status().isNotFound());
+-        assertThat(payments.findByMemberIdOrderByPaidAtDescIdDesc(memberId)).hasSize(1);
++        assertThat(payments.findByMemberIdOrderByPaidAtDescIdDesc(memberId)).hasSize(2);
+     }
+ }
+diff --git a/src/test/java/com/example/library/fees/service/WaiverHistoryIntegrationTest.java b/src/test/java/com/example/library/fees/service/WaiverHistoryIntegrationTest.java
+new file mode 100644
+index 0000000..840cdc4
+--- /dev/null
++++ b/src/test/java/com/example/library/fees/service/WaiverHistoryIntegrationTest.java
+@@ -0,0 +1,137 @@
++package com.example.library.fees.service;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import java.time.Duration;
++import java.util.UUID;
++
++import com.example.library.shared.clock.FixedClockConfig;
++import com.example.library.shared.clock.MutableClock;
++import com.example.library.shared.clock.MutableClockConfig;
++import com.fasterxml.jackson.databind.ObjectMapper;
++
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.context.annotation.Import;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.ResultActions;
++
++@SpringBootTest
++@AutoConfigureMockMvc
++@Import(MutableClockConfig.class)
++class WaiverHistoryIntegrationTest {
++
++    @Autowired
++    MockMvc mvc;
++
++    @Autowired
++    ObjectMapper mapper;
++
++    @Autowired
++    MutableClock clock;
++
++    @BeforeEach
++    void resetClock() {
++        clock.set(FixedClockConfig.NOW);
++    }
++
++    private long createId(String path, String json) throws Exception {
++        String body = mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(json))
++                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
++        return mapper.readTree(body).get("id").asLong();
++    }
++
++    private long newMember() throws Exception {
++        return createId("/members", "{\"name\":\"Ada\",\"email\":\"" + UUID.randomUUID() + "@example.com\"}");
++    }
++
++    /** A member charged the 15.00 replacement fee for a lost copy. */
++    private long memberOwingLostCopyFee() throws Exception {
++        long memberId = newMember();
++        long bookId = createId("/books", "{\"title\":\"Emma\",\"author\":\"Jane Austen\"}");
++        long copyId = createId("/books/" + bookId + "/copies", "{}");
++        mvc.perform(post("/copies/" + copyId + "/checkout").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"memberId\":" + memberId + "}")).andExpect(status().isOk());
++        mvc.perform(post("/copies/" + copyId + "/lost")).andExpect(status().isOk());
++        return memberId;
++    }
++
++    private ResultActions waive(long memberId, String amount, String reason) throws Exception {
++        return mvc.perform(post("/members/" + memberId + "/waivers").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":" + amount + ",\"reason\":\"" + reason + "\"}"));
++    }
++
++    @Test
++    void memberWithNoWaiversGetsAnEmptyList() throws Exception {
++        long memberId = newMember();
++
++        mvc.perform(get("/members/" + memberId + "/waivers")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(0));
++    }
++
++    @Test
++    void waiversAreListedNewestFirstByTimeThenIdWithTheirFields() throws Exception {
++        long memberId = memberOwingLostCopyFee();
++        clock.set(FixedClockConfig.NOW.plus(Duration.ofDays(1)));
++        waive(memberId, "1.00", "First").andExpect(status().isCreated());
++        clock.set(FixedClockConfig.NOW);
++        waive(memberId, "2.00", "Second").andExpect(status().isCreated());
++        waive(memberId, "3.00", "Third").andExpect(status().isCreated());
++
++        mvc.perform(get("/members/" + memberId + "/waivers")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(3))
++                .andExpect(jsonPath("$[0].amount").value(1.00))
++                .andExpect(jsonPath("$[0].reason").value("First"))
++                .andExpect(jsonPath("$[0].memberId").value(memberId))
++                .andExpect(jsonPath("$[0].waivedAt").value(FixedClockConfig.NOW.plus(Duration.ofDays(1)).toString()))
++                .andExpect(jsonPath("$[1].amount").value(3.00))
++                .andExpect(jsonPath("$[2].amount").value(2.00));
++    }
++
++    @Test
++    void listHoldsOnlyTheMembersOwnWaiversAndNoPayments() throws Exception {
++        long memberId = memberOwingLostCopyFee();
++        long otherMemberId = memberOwingLostCopyFee();
++        waive(memberId, "1.00", "Mine").andExpect(status().isCreated());
++        waive(otherMemberId, "2.00", "Theirs").andExpect(status().isCreated());
++        mvc.perform(post("/members/" + memberId + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":0.50}")).andExpect(status().isCreated());
++
++        mvc.perform(get("/members/" + memberId + "/waivers")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(1))
++                .andExpect(jsonPath("$[0].reason").value("Mine"));
++    }
++
++    @Test
++    void nonNumericMemberIdIsInvalidParameter() throws Exception {
++        mvc.perform(get("/members/abc/waivers")).andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"))
++                .andExpect(jsonPath("$.field").value("memberId"));
++    }
++
++    @Test
++    void unknownMemberIsNotFound() throws Exception {
++        mvc.perform(get("/members/987654/waivers")).andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
++    }
++
++    @Test
++    void removedMemberIsNotFoundAndTheirWaiversStayOnRecord() throws Exception {
++        long memberId = memberOwingLostCopyFee();
++        waive(memberId, "15.00", "Lost copy found").andExpect(status().isCreated());
++
++        mvc.perform(delete("/members/" + memberId)).andExpect(status().isNoContent());
++
++        mvc.perform(get("/members/" + memberId + "/waivers")).andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
++    }
++}
+diff --git a/src/test/java/com/example/library/fees/service/WaiverLedgerServiceImplTest.java b/src/test/java/com/example/library/fees/service/WaiverLedgerServiceImplTest.java
+index 7da4bb3..5c3b868 100644
+--- a/src/test/java/com/example/library/fees/service/WaiverLedgerServiceImplTest.java
++++ b/src/test/java/com/example/library/fees/service/WaiverLedgerServiceImplTest.java
+@@ -5,9 +5,11 @@ import static org.mockito.Mockito.mock;
+ import static org.mockito.Mockito.when;
+ 
+ import java.math.BigDecimal;
++import java.util.List;
+ 
+ import org.junit.jupiter.api.Test;
+ 
++import com.example.library.fees.model.Waiver;
+ import com.example.library.fees.repository.WaiverRepository;
+ 
+ class WaiverLedgerServiceImplTest {
+@@ -29,4 +31,13 @@ class WaiverLedgerServiceImplTest {
+ 
+         assertThat(ledger.totalWaivedFor(3L)).isEqualTo(new BigDecimal("1.50"));
+     }
++
++    @Test
++    void waiversOfAreTheRepositoryOrder() {
++        Waiver newer = new Waiver();
++        Waiver older = new Waiver();
++        when(waivers.findByMemberIdOrderByWaivedAtDescIdDesc(3L)).thenReturn(List.of(newer, older));
++
++        assertThat(ledger.waiversOf(3L)).containsExactly(newer, older);
++    }
+ }
+\ No newline at end of file
+diff --git a/src/test/java/com/example/library/lending/service/LostCopyIntegrationTest.java b/src/test/java/com/example/library/lending/service/LostCopyIntegrationTest.java
+index 0f7ca52..482ab86 100644
+--- a/src/test/java/com/example/library/lending/service/LostCopyIntegrationTest.java
++++ b/src/test/java/com/example/library/lending/service/LostCopyIntegrationTest.java
+@@ -226,6 +226,8 @@ class LostCopyIntegrationTest {
+         long memberId = newMember();
+         checkout(copyId, memberId, 14);
+         mvc.perform(post("/copies/" + copyId + "/lost")).andExpect(status().isOk());
++        mvc.perform(post("/members/" + memberId + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":15.00}")).andExpect(status().isCreated());
+ 
+         mvc.perform(delete("/members/" + memberId)).andExpect(status().isNoContent());
+ 
+diff --git a/src/test/java/com/example/library/membership/service/AbstractMemberRemovalBalanceTestBase.java b/src/test/java/com/example/library/membership/service/AbstractMemberRemovalBalanceTestBase.java
+new file mode 100644
+index 0000000..8bc4b8f
+--- /dev/null
++++ b/src/test/java/com/example/library/membership/service/AbstractMemberRemovalBalanceTestBase.java
+@@ -0,0 +1,229 @@
++package com.example.library.membership.service;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import java.math.BigDecimal;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.UUID;
++import java.util.concurrent.Callable;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.Future;
++
++import com.example.library.shared.clock.FixedClockConfig;
++import com.fasterxml.jackson.databind.ObjectMapper;
++
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.context.annotation.Import;
++import org.springframework.http.MediaType;
++import org.springframework.mock.web.MockHttpServletResponse;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.ResultActions;
++
++/**
++ * Removal of a member against the balance and the checked-out copies. Runs once with the default balance path and once
++ * with {@code library.balance.v2-enabled=true}, so both must refuse and allow the same removals.
++ */
++@SpringBootTest
++@AutoConfigureMockMvc
++@Import(FixedClockConfig.class)
++abstract class AbstractMemberRemovalBalanceTestBase {
++
++    private static final int RACE_ROUNDS = 5;
++
++    @Autowired
++    MockMvc mvc;
++
++    @Autowired
++    ObjectMapper mapper;
++
++    private long createId(String path, String json) throws Exception {
++        String body = mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(json))
++                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
++        return mapper.readTree(body).get("id").asLong();
++    }
++
++    private long newMember() throws Exception {
++        return createId("/members", "{\"name\":\"Ada\",\"email\":\"" + UUID.randomUUID() + "@example.com\"}");
++    }
++
++    private long newCopy() throws Exception {
++        long bookId = createId("/books", "{\"title\":\"Dune\",\"author\":\"Frank Herbert\"}");
++        return createId("/books/" + bookId + "/copies", "{}");
++    }
++
++    private void checkOut(long copyId, long memberId) throws Exception {
++        mvc.perform(post("/copies/" + copyId + "/checkout").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"memberId\":" + memberId + "}")).andExpect(status().isOk());
++    }
++
++    /** Checks a copy out to the member and reports it lost, which leaves the member owing the 15.00 replacement fee. */
++    private void chargeLostCopyFee(long memberId) throws Exception {
++        long copyId = newCopy();
++        checkOut(copyId, memberId);
++        mvc.perform(post("/copies/" + copyId + "/lost")).andExpect(status().isOk());
++    }
++
++    private long memberOwingFifteen() throws Exception {
++        long memberId = newMember();
++        chargeLostCopyFee(memberId);
++        return memberId;
++    }
++
++    private ResultActions remove(long memberId) throws Exception {
++        return mvc.perform(delete("/members/" + memberId));
++    }
++
++    private ResultActions pay(long memberId, String amount) throws Exception {
++        return mvc.perform(post("/members/" + memberId + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":" + amount + "}"));
++    }
++
++    private ResultActions waive(long memberId, String amount) throws Exception {
++        return mvc.perform(post("/members/" + memberId + "/waivers").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":" + amount + ",\"reason\":\"Goodwill\"}"));
++    }
++
++    private BigDecimal balanceOf(long memberId) throws Exception {
++        return mapper.readTree(mvc.perform(get("/members/" + memberId)).andExpect(status().isOk()).andReturn()
++                .getResponse().getContentAsString()).get("balance").decimalValue();
++    }
++
++    @Test
++    void memberWhoOwesIsRefusedWithTheMemberIdAsFieldAndNothingChanges() throws Exception {
++        long memberId = memberOwingFifteen();
++        pay(memberId, "3.00").andExpect(status().isCreated());
++        waive(memberId, "2.00").andExpect(status().isCreated());
++
++        remove(memberId).andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("MEMBER_HAS_BALANCE"))
++                .andExpect(jsonPath("$.field").value("memberId"));
++
++        assertThat(balanceOf(memberId)).isEqualByComparingTo("10.00");
++        mvc.perform(get("/members/" + memberId + "/payments")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(1));
++        mvc.perform(get("/members/" + memberId + "/waivers")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(1));
++        mvc.perform(get("/members/" + memberId + "/loans")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.length()").value(1));
++    }
++
++    @Test
++    void oneCentOwedBlocksRemovalAndZeroDoesNot() throws Exception {
++        long memberId = memberOwingFifteen();
++        waive(memberId, "14.99").andExpect(status().isCreated());
++
++        remove(memberId).andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MEMBER_HAS_BALANCE"));
++
++        waive(memberId, "0.01").andExpect(status().isCreated());
++        assertThat(balanceOf(memberId)).isEqualByComparingTo("0.00");
++        remove(memberId).andExpect(status().isNoContent());
++    }
++
++    @Test
++    void paymentThatClearsTheBalanceAllowsRemoval() throws Exception {
++        long memberId = memberOwingFifteen();
++        pay(memberId, "15.00").andExpect(status().isCreated());
++
++        remove(memberId).andExpect(status().isNoContent());
++        mvc.perform(get("/members/" + memberId)).andExpect(status().isNotFound());
++    }
++
++    @Test
++    void waiverThatClearsTheBalanceAllowsRemovalAndTheWaiversThenAreNotFound() throws Exception {
++        long memberId = memberOwingFifteen();
++        waive(memberId, "15.00").andExpect(status().isCreated());
++
++        remove(memberId).andExpect(status().isNoContent());
++        mvc.perform(get("/members/" + memberId + "/waivers")).andExpect(status().isNotFound());
++    }
++
++    @Test
++    void memberWithoutAnyHistoryIsRemoved() throws Exception {
++        remove(newMember()).andExpect(status().isNoContent());
++    }
++
++    @Test
++    void checkedOutCopyIsRefusedBeforeTheBalanceIsChecked() throws Exception {
++        long memberId = newMember();
++        checkOut(newCopy(), memberId);
++        chargeLostCopyFee(memberId);
++
++        remove(memberId).andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("MEMBER_HAS_CHECKED_OUT_COPIES"))
++                .andExpect(jsonPath("$.field").isEmpty());
++    }
++
++    @Test
++    void checkedOutCopyIsRefusedEvenWhenNothingIsOwed() throws Exception {
++        long memberId = newMember();
++        checkOut(newCopy(), memberId);
++
++        remove(memberId).andExpect(status().isConflict())
++                .andExpect(jsonPath("$.code").value("MEMBER_HAS_CHECKED_OUT_COPIES"));
++    }
++
++    @Test
++    void racingRemovalAndWaiverEndInTheSameStateAsOneAfterTheOther() throws Exception {
++        for (int round = 0; round < RACE_ROUNDS; round++) {
++            assertRaceEndsLikeASerialRun(memberId -> waive(memberId, "15.00"));
++        }
++    }
++
++    @Test
++    void racingRemovalAndPaymentEndInTheSameStateAsOneAfterTheOther() throws Exception {
++        for (int round = 0; round < RACE_ROUNDS; round++) {
++            assertRaceEndsLikeASerialRun(memberId -> pay(memberId, "15.00"));
++        }
++    }
++
++    /**
++     * Races the removal against one payment or waiver of the whole 15.00. Whatever the interleaving, the payment or waiver
++     * is accepted, and the removal is either done (then the member is gone) or refused (then the balance is 0.00).
++     */
++    private void assertRaceEndsLikeASerialRun(MemberAction settlingAction) throws Exception {
++        long memberId = memberOwingFifteen();
++        ExecutorService pool = Executors.newFixedThreadPool(2);
++        CountDownLatch start = new CountDownLatch(1);
++        try {
++            Future<MockHttpServletResponse> removal = pool.submit(callAfter(start, () -> remove(memberId)));
++            Future<MockHttpServletResponse> settling = pool.submit(callAfter(start, () -> settlingAction.perform(memberId)));
++            start.countDown();
++
++            assertThat(settling.get().getStatus()).isEqualTo(201);
++            MockHttpServletResponse removed = removal.get();
++            if (removed.getStatus() == 204) {
++                mvc.perform(get("/members/" + memberId)).andExpect(status().isNotFound());
++            } else {
++                assertThat(removed.getStatus()).isEqualTo(409);
++                assertThat(mapper.readTree(removed.getContentAsString()).get("code").asText())
++                        .isEqualTo("MEMBER_HAS_BALANCE");
++                assertThat(balanceOf(memberId)).isEqualByComparingTo("0.00");
++            }
++        } finally {
++            pool.shutdownNow();
++        }
++    }
++
++    private static Callable<MockHttpServletResponse> callAfter(CountDownLatch start, Callable<ResultActions> request) {
++        return () -> {
++            start.await();
++            return request.call().andReturn().getResponse();
++        };
++    }
++
++    @FunctionalInterface
++    private interface MemberAction {
++        ResultActions perform(long memberId) throws Exception;
++    }
++}
+diff --git a/src/test/java/com/example/library/membership/service/MemberRemovalBalanceIntegrationTest.java b/src/test/java/com/example/library/membership/service/MemberRemovalBalanceIntegrationTest.java
+new file mode 100644
+index 0000000..76aa056
+--- /dev/null
++++ b/src/test/java/com/example/library/membership/service/MemberRemovalBalanceIntegrationTest.java
+@@ -0,0 +1,4 @@
++package com.example.library.membership.service;
++
++class MemberRemovalBalanceIntegrationTest extends AbstractMemberRemovalBalanceTestBase {
++}
+diff --git a/src/test/java/com/example/library/membership/service/MemberRemovalBalanceV2IntegrationTest.java b/src/test/java/com/example/library/membership/service/MemberRemovalBalanceV2IntegrationTest.java
+new file mode 100644
+index 0000000..992033d
+--- /dev/null
++++ b/src/test/java/com/example/library/membership/service/MemberRemovalBalanceV2IntegrationTest.java
+@@ -0,0 +1,7 @@
++package com.example.library.membership.service;
++
++import org.springframework.test.context.TestPropertySource;
++
++@TestPropertySource(properties = "library.balance.v2-enabled=true")
++class MemberRemovalBalanceV2IntegrationTest extends AbstractMemberRemovalBalanceTestBase {
++}
+diff --git a/src/test/java/com/example/library/shared/controller/WaiverControllerTest.java b/src/test/java/com/example/library/shared/controller/WaiverControllerTest.java
+index ee75148..ffaec54 100644
+--- a/src/test/java/com/example/library/shared/controller/WaiverControllerTest.java
++++ b/src/test/java/com/example/library/shared/controller/WaiverControllerTest.java
+@@ -5,12 +5,14 @@ import static org.mockito.ArgumentMatchers.eq;
+ import static org.mockito.Mockito.never;
+ import static org.mockito.Mockito.verify;
+ import static org.mockito.Mockito.when;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+ 
+ import java.math.BigDecimal;
+ import java.time.Instant;
++import java.util.List;
+ 
+ import com.example.library.shared.errors.ResourceNotFoundException;
+ import com.example.library.shared.service.LibraryFacade;
+@@ -124,4 +126,21 @@ class WaiverControllerTest {
+                 .andExpect(jsonPath("$.code").value("WAIVER_EXCEEDS_BALANCE"))
+                 .andExpect(jsonPath("$.field").value("amount"));
+     }
++
++    @Test
++    void listingWaiversReturnsThemAsAnArray() throws Exception {
++        when(facade.listWaivers(1L)).thenReturn(List.of(new WaiverResponse(4L, 1L, new BigDecimal("0.75"), "Hardship",
++                Instant.parse("2026-12-03T08:51:55Z"))));
++
++        mvc.perform(get("/members/1/waivers")).andExpect(status().isOk())
++                .andExpect(jsonPath("$[0].id").value(4))
++                .andExpect(jsonPath("$[0].reason").value("Hardship"))
++                .andExpect(jsonPath("$[0].waivedAt").value("2026-12-03T08:51:55Z"));
++    }
++
++    @Test
++    void listingWithNonNumericMemberIdIsInvalidParameter() throws Exception {
++        mvc.perform(get("/members/abc/waivers")).andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"));
++    }
+ }
+\ No newline at end of file

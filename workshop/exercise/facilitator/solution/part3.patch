@@ -1,0 +1,868 @@
+diff --git a/README.md b/README.md
+index 995ca9e..e58dbed 100644
+--- a/README.md
++++ b/README.md
+@@ -81,6 +81,7 @@ Code is grouped by domain, then by layer. Each domain has `controller`, `service
+   stay when their member is removed.
+ - Fee waivers (ticket "Fee waivers for members", `POST /members/{memberId}/waivers`, see [docs/api.md](docs/api.md)): new waiver classes in the `fees` domain (`fees.model.Waiver`, `fees.service`, `fees.dto`, `fees.event`, `fees.mapper`, `fees.repository`, `shared.audit`, `shared.errors`), built beside the payment ones and sharing nothing with its payments. `LibraryController.recordWaiver` -> `LibraryFacade.recordWaiver` -> `WaiverMapper.toCommand` -> `WaiverService.record` (`WaiverServiceImpl`) -> `RecordWaiverProcessor` (a `Processor<RecordWaiverCommand, Waiver>`). The processor takes the same member row lock as payments (`MemberService.getForUpdate`), so concurrent waivers and payments are serialised and together never exceed the balance; it applies the amount rules (the `PaymentAmountRule` table, also behind `@ValidWaiverAmount`) and the reason rules (`WaiverReasonRule`: not blank, at most 200 characters after stripping, also behind `@ValidWaiverReason`), compares the amount with `MemberBalanceService.balanceOf` (`WaiverExceedsBalanceException`, `409 WAIVER_EXCEEDS_BALANCE`, `field` `amount`, which also covers a member without balance), stores the `Waiver` at `Clock.instant()` with the stripped reason and publishes `WaiverRecordedEvent` (`WaiverBalanceIntegrityListener` `@Order(1)` aborts on a negative balance, `WaiverAuditListener` `@Order(2)`). `Waiver` is an `@Immutable` entity with the member as a plain id like `Payment`, so waivers have no edit or delete route and survive member removal. Both balance paths (`MemberBalanceServiceImpl` and `MemberBalanceServiceV2`) now give fees minus payments minus waivers through `WaiverLedgerService.totalWaivedFor` (`MemberBalanceCalculator.outstandingFor` receives the total credited), so the member `balance`, the member summary, the fee limit and `blocked` all see a waiver at once. `PaymentLedgerService` is untouched: a waiver is never counted or listed as money paid. Tests: `WaiverReasonRuleTest`, `RecordWaiverProcessorTest`, `WaiverListenersTest`, `WaiverLedgerServiceImplTest`, `WaiverControllerTest`, `WaiverIntegrationTest` (including borrowing again after a waiver and a concurrent waiver/payment race) and the waiver cases in the two balance service tests; `LibraryFacadeRenewMockTest` got the facade's two new constructor arguments.
+ - Waiver history and closing a member account (ticket 2, see [docs/api.md](docs/api.md)): `GET /members/{memberId}/waivers` goes `LibraryController` -> `LibraryFacade.listWaivers` -> `WaiverServiceImpl.listForMember` -> `ListWaiversProcessor` (a `Processor<Long, List<Waiver>>`, unknown member `404` through `MemberService.getRequired`) -> `WaiverLedgerService.waiversOf`, ordered by `WaiverRepository.findByMemberIdOrderByWaivedAtDescIdDesc`. Removal gets a second `MemberRemovalRule`, `NoOutstandingBalanceRemovalRule` (`fees.service`, `@Order(2)`), which reads the balance through `MemberBalanceService` after `MemberServiceImpl.remove` has taken the member row lock, and refuses a balance above 0.00 with `MemberHasBalanceException` (`409 MEMBER_HAS_BALANCE`, `field` `memberId`). `NoCheckedOutCopiesRemovalRule` is now `@Order(1)`, so checked-out copies are still reported first. Both balance paths are covered by `MemberRemovalBalanceIntegrationTest` and `MemberRemovalBalanceV2IntegrationTest` (the shared cases and a concurrent removal against a waiver or payment of the whole 15.00 live in `AbstractMemberRemovalBalanceTestBase`); `ListWaiversProcessorTest`, `NoOutstandingBalanceRemovalRuleTest`, `WaiverHistoryIntegrationTest`, plus the list cases in `WaiverControllerTest` and `WaiverLedgerServiceImplTest`.
++- Member account statement (ticket 3, `GET /members/{memberId}/statement`, see [docs/api.md](docs/api.md)): `LibraryController.getStatement` -> `LibraryFacade.getStatement` -> `MemberStatementServiceImpl.statementOf` -> `MemberStatementProcessor` (a `Processor<Long, MemberStatement>`; unknown or removed member `404` through `MemberService.getRequired`), which reads the member's loans (`LoanRepository.findHistoryByMemberId`), payments and waivers, then `StatementEntryAssembler` builds the entries: one `LATE_FEE` or `REPLACEMENT_FEE` per non-zero stored fee dated at `Loan.returnedAt` (a lost copy's is the report time), plus waivers and payments, sorted by time, then fee charges, waivers, payments, then id, with the running balance folded from zero. The statement's `balance` is `MemberBalanceResolver.balanceOf`, the same value the member shows, so the last running balance equals it on both balance paths. `MemberStatementMapper` builds `MemberStatementResponse`; `loanId` is set on fee charges and `reason` on waivers only. Nothing is written. Tests: `StatementEntryAssemblerTest` (ordering, ties, zero and missing fees, running balance), `MemberStatementIntegrationTest` and `MemberStatementV2IntegrationTest` (the abstract base holds the cases, so both balance paths run them), and `LibraryFacadeRenewMockTest` got the facade's two new constructor arguments.
+ - Referencing a book, copy or member that does not exist gives `404`.
+ - Lost copies (ticket "Lost copies", `POST /copies/{copyId}/lost`, see [docs/api.md](docs/api.md)): `LibraryController.reportLost` -> `LibraryFacade.reportLost` -> `LendingService.reportLost` -> `LostCopyProcessor` (a `Processor<LostCommand, Copy>`). It locks the copy, applies the new `LOST` entry of the rule table (`CopyTransitionRules`, `library.lending.actions.LOST` in application.yml: requires `CHECKED_OUT`, result `RETIRED`, otherwise `409 COPY_NOT_CHECKED_OUT`, or `COPY_RETIRED` through the terminal-status rule), clears the loan fields and publishes a `LOST` `LendingEvent` for the borrower. It never calls `HoldService`, so a lost copy is not offered to the reservation queue. Because the copy leaves `CHECKED_OUT`, it no longer counts for the loan limit or the overdue block and the overdue report. `LoanHistoryListener` finds `LostLoanStrategy` (`lending.service`) in the registry, which closes the open loan through `LoanHistoryService.markLost` (`LateFeeHelper.settleLost`: `returnedAt` = now, `lateFee` 0.00, `lost` true, `replacementFee`). The fee comes from `ReplacementFeePolicy` (`ConfiguredReplacementFeePolicy`, `library.lending.lost-copy.replacement-fee`, 15.00, `LendingRulesProperties.LostCopyRule`). `Loan` has the new `lost` and `replacementFee` columns, shown on `LoanResponse` via `LoanMapper`. Both balance paths now count late fee plus replacement fee (`LoanRepository.sumChargesByMemberId`, formerly `sumLateFeesByMemberId`, and `LateFeeUtils.chargesOf` / `sumFees` for V2), so the fee shows in `balance`, can be paid through the payments endpoint and counts towards the fee limit. `LoanHistoryIntegrityListener` expects no open loan after `LOST`, and `LostCopyIntegrityListener` (`lending.event`, `@Order(10)`) checks that the newest loan is closed as lost with a fee and that the borrower's balance includes it, aborting the transaction otherwise. Tests: `LostCopyIntegrationTest`, `LostCopyProcessorTest`, `LostLoanStrategyTest`, `LostCopyIntegrityListenerTest`, `ConfiguredReplacementFeePolicyTest`, `LateFeeUtilsChargesTest`, and the lost cases in `CopyTransitionRulesTest`, `LoanHistoryIntegrityListenerTest` and `LoanHistoryControllerTest`.
+ - Renewing (`POST /copies/{copyId}/renew`): only a `CHECKED_OUT` copy can be renewed (`COPY_NOT_CHECKED_OUT`, or `COPY_RETIRED` for a retired one; both come from the `RENEW` entry of the rule table in `CopyTransitionRules`, which keeps the status `CHECKED_OUT`). `RenewProcessor` then asks the `RenewalPolicy` (`ConfiguredRenewalPolicy`, `library.lending.renewal` in application.yml: `max-renewals` 2, `extension-days` 14, `LendingRulesProperties.RenewalRule`) which refuses a third renewal with `409 RENEWAL_LIMIT_REACHED` and an overdue loan (`dueAt` strictly before the `Clock` bean's now, the same comparison as the overdue report) with `409 LOAN_OVERDUE`, in that order. A renewal sets `dueAt` to the current `dueAt` plus 14 days and increments `Copy.renewals` (shown as `renewals` on every copy response; returning a copy resets it to 0). It publishes a `RENEW` `LendingEvent` carrying the new due date: `DueDateIntegrityListener` expects a due date on checkout and renew events, `RenewLoanStrategy` (`lending.service`, via `LoanHistoryService.extend`) moves the open loan record's `dueAt`, and `LoanHistoryIntegrityListener` verifies it. Tests: `ConfiguredRenewalPolicyTest`, `RenewalConfigurationTest`, `LendingServiceImplRenewTest`, `RenewProcessorTest`, `RenewIntegrationTest` and the renew cases in the listener, rule-table and controller tests. Newer renewal tests sit beside those and share `AbstractRenewalTestBase` (unit, fixed clock and `buildCopy`) or `AbstractRenewalIntegrationTestBase` (MockMvc helpers): `RenewProcessorBaseClassTest`, `ConfiguredRenewalPolicyBaseClassTest`, `RenewBaseClassIntegrationTest`, and the Mockito-only `RenewLoanStrategyMockTest`, `LoanHistoryServiceImplExtendMockTest`, `LibraryFacadeRenewMockTest`.
+diff --git a/docs/api.md b/docs/api.md
+index 459fded..1ad6c18 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -200,6 +200,21 @@ List the member's waivers, newest first (by `waivedAt`, then `id`, both descendi
+ 
+ Errors: `400` `memberId` is not a number (`INVALID_PARAMETER`); `404` member not found, including a removed member.
+ 
++### GET /members/{memberId}/statement
++
++The member's account statement: every fee charge, waiver and payment in the order they happened, ending with the `balance` the member sees. No body. Response `200 OK`:
++```json
++{ "memberId": 1, "balance": 0.75, "entries": [
++  { "type": "REPLACEMENT_FEE", "at": "2026-12-01T10:00:00Z", "amount": 15.00, "loanId": 7, "reason": null, "runningBalance": 15.00 },
++  { "type": "WAIVER", "at": "2026-12-02T09:30:00Z", "amount": 10.00, "loanId": null, "reason": "Library closed for renovation", "runningBalance": 5.00 },
++  { "type": "PAYMENT", "at": "2026-12-03T08:51:55Z", "amount": 4.25, "loanId": null, "reason": null, "runningBalance": 0.75 } ] }
++```
++`type` is `LATE_FEE`, `REPLACEMENT_FEE`, `WAIVER` or `PAYMENT`. Each non-zero late fee and each non-zero replacement fee on the member's loans is one entry, dated at the loan's return time (for a lost copy, the time it was reported). Loans on loan, on-time returns and loans with no fee do not appear. Waivers are listed as waivers with their reason, never as payments. Entries at the same time are listed fee charges first, then waivers, then payments; within each group by ascending id. `loanId` is set on fee charges only and `reason` on waivers only. `runningBalance` is the balance after the entry; it is never negative, and the last one equals `balance`.
++
++A member with nothing on the account gets `entries: []` and a `balance` of `0.00`. Reading the statement changes nothing.
++
++Errors: `400` `memberId` is not a number (`INVALID_PARAMETER`); `404` member not found, including a removed member.
++
+ ### GET /members/{memberId}/summary
+ 
+ A member's current standing, computed at request time (expired holds are applied first). Response `200 OK`:
+diff --git a/src/main/java/com/example/library/fees/config/StatementConstants.java b/src/main/java/com/example/library/fees/config/StatementConstants.java
+new file mode 100644
+index 0000000..ea5c6f3
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/config/StatementConstants.java
+@@ -0,0 +1,9 @@
++package com.example.library.fees.config;
++
++public final class StatementConstants {
++
++    public static final String MEMBER_STATEMENT_PATH = "/members/{memberId}/statement";
++
++    private StatementConstants() {
++    }
++}
+diff --git a/src/main/java/com/example/library/fees/dto/MemberStatementResponse.java b/src/main/java/com/example/library/fees/dto/MemberStatementResponse.java
+new file mode 100644
+index 0000000..10fb24f
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/dto/MemberStatementResponse.java
+@@ -0,0 +1,7 @@
++package com.example.library.fees.dto;
++
++import java.math.BigDecimal;
++import java.util.List;
++
++public record MemberStatementResponse(Long memberId, BigDecimal balance, List<StatementEntryResponse> entries) {
++}
+diff --git a/src/main/java/com/example/library/fees/dto/StatementEntryResponse.java b/src/main/java/com/example/library/fees/dto/StatementEntryResponse.java
+new file mode 100644
+index 0000000..a69faf4
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/dto/StatementEntryResponse.java
+@@ -0,0 +1,10 @@
++package com.example.library.fees.dto;
++
++import java.math.BigDecimal;
++import java.time.Instant;
++
++import com.example.library.fees.model.StatementEntryType;
++
++public record StatementEntryResponse(StatementEntryType type, Instant at, BigDecimal amount, Long loanId, String reason,
++        BigDecimal runningBalance) {
++}
+diff --git a/src/main/java/com/example/library/fees/mapper/MemberStatementMapper.java b/src/main/java/com/example/library/fees/mapper/MemberStatementMapper.java
+new file mode 100644
+index 0000000..92b09b3
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/mapper/MemberStatementMapper.java
+@@ -0,0 +1,24 @@
++package com.example.library.fees.mapper;
++
++import com.example.library.fees.dto.MemberStatementResponse;
++import com.example.library.fees.dto.StatementEntryResponse;
++import com.example.library.fees.model.MemberStatement;
++import com.example.library.fees.model.StatementEntry;
++
++import org.springframework.stereotype.Component;
++
++@Component
++public class MemberStatementMapper {
++
++    public MemberStatementResponse toResponse(MemberStatement statement) {
++        return new MemberStatementResponse(statement.memberId(), statement.balance(),
++                statement.entries().stream().map(this::toEntryResponse).toList());
++    }
++
++    /** Only fee charges name a loan; only waivers carry a reason. */
++    private StatementEntryResponse toEntryResponse(StatementEntry entry) {
++        Long loanId = entry.type().isFeeCharge() ? entry.sourceId() : null;
++        return new StatementEntryResponse(entry.type(), entry.at(), entry.amount(), loanId, entry.reason(),
++                entry.runningBalance());
++    }
++}
+diff --git a/src/main/java/com/example/library/fees/model/MemberStatement.java b/src/main/java/com/example/library/fees/model/MemberStatement.java
+new file mode 100644
+index 0000000..df392ac
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/model/MemberStatement.java
+@@ -0,0 +1,7 @@
++package com.example.library.fees.model;
++
++import java.math.BigDecimal;
++import java.util.List;
++
++public record MemberStatement(Long memberId, BigDecimal balance, List<StatementEntry> entries) {
++}
+diff --git a/src/main/java/com/example/library/fees/model/StatementEntry.java b/src/main/java/com/example/library/fees/model/StatementEntry.java
+new file mode 100644
+index 0000000..60e73e5
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/model/StatementEntry.java
+@@ -0,0 +1,12 @@
++package com.example.library.fees.model;
++
++import java.math.BigDecimal;
++import java.time.Instant;
++
++/**
++ * One line of the account statement. {@code sourceId} is the id of the loan for a fee charge and of the waiver or payment
++ * otherwise; {@code runningBalance} is what the member owes after this line.
++ */
++public record StatementEntry(StatementEntryType type, Instant at, BigDecimal amount, Long sourceId, String reason,
++        BigDecimal runningBalance) {
++}
+diff --git a/src/main/java/com/example/library/fees/model/StatementEntryType.java b/src/main/java/com/example/library/fees/model/StatementEntryType.java
+new file mode 100644
+index 0000000..169e45a
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/model/StatementEntryType.java
+@@ -0,0 +1,21 @@
++package com.example.library.fees.model;
++
++/** Kinds of line on a member's account statement. */
++public enum StatementEntryType {
++    LATE_FEE,
++    REPLACEMENT_FEE,
++    WAIVER,
++    PAYMENT;
++
++    public boolean isFeeCharge() {
++        return this == LATE_FEE || this == REPLACEMENT_FEE;
++    }
++
++    /** Orders entries at the same instant: fee charges first, then waivers, then payments. */
++    public int sameMomentRank() {
++        if (isFeeCharge()) {
++            return 0;
++        }
++        return this == WAIVER ? 1 : 2;
++    }
++}
+diff --git a/src/main/java/com/example/library/fees/service/MemberStatementProcessor.java b/src/main/java/com/example/library/fees/service/MemberStatementProcessor.java
+new file mode 100644
+index 0000000..6a2b840
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/service/MemberStatementProcessor.java
+@@ -0,0 +1,52 @@
++package com.example.library.fees.service;
++
++import java.util.List;
++
++import com.example.library.fees.model.MemberStatement;
++import com.example.library.fees.model.StatementEntry;
++import com.example.library.fees.model.Payment;
++import com.example.library.fees.model.Waiver;
++import com.example.library.lending.model.Loan;
++import com.example.library.lending.repository.LoanRepository;
++import com.example.library.membership.model.Member;
++import com.example.library.membership.service.MemberService;
++import com.example.library.shared.service.Processor;
++
++import org.springframework.stereotype.Component;
++import org.springframework.transaction.annotation.Transactional;
++
++/**
++ * Builds a member's account statement with the balance it must end on. An unknown or removed member is a 404 rather than
++ * an empty statement.
++ */
++@Component
++public class MemberStatementProcessor implements Processor<Long, MemberStatement> {
++
++    private final MemberService memberService;
++    private final MemberBalanceResolver balances;
++    private final LoanRepository loans;
++    private final PaymentLedgerService payments;
++    private final WaiverLedgerService waivers;
++    private final StatementEntryAssembler assembler;
++
++    public MemberStatementProcessor(MemberService memberService, MemberBalanceResolver balances, LoanRepository loans,
++            PaymentLedgerService payments, WaiverLedgerService waivers, StatementEntryAssembler assembler) {
++        this.memberService = memberService;
++        this.balances = balances;
++        this.loans = loans;
++        this.payments = payments;
++        this.waivers = waivers;
++        this.assembler = assembler;
++    }
++
++    @Override
++    @Transactional(readOnly = true)
++    public MemberStatement process(Long memberId) {
++        Member member = memberService.getRequired(memberId);
++        List<Loan> memberLoans = loans.findHistoryByMemberId(memberId);
++        List<Payment> memberPayments = payments.paymentsOf(memberId);
++        List<Waiver> memberWaivers = waivers.waiversOf(memberId);
++        List<StatementEntry> entries = assembler.assemble(memberLoans, memberPayments, memberWaivers);
++        return new MemberStatement(memberId, balances.balanceOf(member), entries);
++    }
++}
+diff --git a/src/main/java/com/example/library/fees/service/MemberStatementService.java b/src/main/java/com/example/library/fees/service/MemberStatementService.java
+new file mode 100644
+index 0000000..c10f418
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/service/MemberStatementService.java
+@@ -0,0 +1,9 @@
++package com.example.library.fees.service;
++
++import com.example.library.fees.model.MemberStatement;
++
++public interface MemberStatementService {
++
++    /** The member's account statement: fee charges, waivers and payments in order, ending on the member's balance. */
++    MemberStatement statementOf(Long memberId);
++}
+diff --git a/src/main/java/com/example/library/fees/service/MemberStatementServiceImpl.java b/src/main/java/com/example/library/fees/service/MemberStatementServiceImpl.java
+new file mode 100644
+index 0000000..3cc8252
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/service/MemberStatementServiceImpl.java
+@@ -0,0 +1,23 @@
++package com.example.library.fees.service;
++
++import com.example.library.fees.model.MemberStatement;
++import com.example.library.shared.service.Processor;
++
++import org.springframework.stereotype.Service;
++import org.springframework.transaction.annotation.Transactional;
++
++@Service
++public class MemberStatementServiceImpl implements MemberStatementService {
++
++    private final Processor<Long, MemberStatement> statementProcessor;
++
++    public MemberStatementServiceImpl(Processor<Long, MemberStatement> statementProcessor) {
++        this.statementProcessor = statementProcessor;
++    }
++
++    @Override
++    @Transactional(readOnly = true)
++    public MemberStatement statementOf(Long memberId) {
++        return statementProcessor.process(memberId);
++    }
++}
+diff --git a/src/main/java/com/example/library/fees/service/StatementEntryAssembler.java b/src/main/java/com/example/library/fees/service/StatementEntryAssembler.java
+new file mode 100644
+index 0000000..e35ea0f
+--- /dev/null
++++ b/src/main/java/com/example/library/fees/service/StatementEntryAssembler.java
+@@ -0,0 +1,71 @@
++package com.example.library.fees.service;
++
++import java.math.BigDecimal;
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.Collection;
++import java.util.Comparator;
++import java.util.List;
++
++import com.example.library.fees.config.LateFeeConstants;
++import com.example.library.fees.model.Payment;
++import com.example.library.fees.model.StatementEntry;
++import com.example.library.fees.model.StatementEntryType;
++import com.example.library.fees.model.Waiver;
++import com.example.library.lending.model.Loan;
++
++import org.springframework.stereotype.Component;
++
++/**
++ * Builds the account statement from a member's loans, payments and waivers: one charge per non-zero fee dated at the loan's
++ * return (or report) time, sorted by time, then fee charges, waivers and payments, then id. The running balance starts at
++ * zero, adds charges and takes off credits.
++ */
++@Component
++public class StatementEntryAssembler {
++
++    private static final Comparator<Line> STATEMENT_ORDER = Comparator.comparing(Line::at)
++            .thenComparingInt(line -> line.type().sameMomentRank())
++            .thenComparing(Line::sourceId)
++            .thenComparingInt(line -> line.type().ordinal());
++
++    public List<StatementEntry> assemble(Collection<Loan> loans, Collection<Payment> payments, Collection<Waiver> waivers) {
++        List<Line> lines = new ArrayList<>();
++        loans.forEach(loan -> addFeeCharges(lines, loan));
++        waivers.forEach(waiver -> lines.add(new Line(StatementEntryType.WAIVER, waiver.getWaivedAt(), waiver.getAmount(),
++                waiver.getId(), waiver.getReason())));
++        payments.forEach(payment -> lines.add(new Line(StatementEntryType.PAYMENT, payment.getPaidAt(), payment.getAmount(),
++                payment.getId(), null)));
++        lines.sort(STATEMENT_ORDER);
++        return withRunningBalance(lines);
++    }
++
++    private void addFeeCharges(List<Line> lines, Loan loan) {
++        addChargeIfNonZero(lines, StatementEntryType.LATE_FEE, loan, loan.getLateFee());
++        addChargeIfNonZero(lines, StatementEntryType.REPLACEMENT_FEE, loan, loan.getReplacementFee());
++    }
++
++    private void addChargeIfNonZero(List<Line> lines, StatementEntryType type, Loan loan, BigDecimal fee) {
++        if (fee != null && fee.signum() != 0) {
++            lines.add(new Line(type, loan.getReturnedAt(), fee, loan.getId(), null));
++        }
++    }
++
++    private List<StatementEntry> withRunningBalance(List<Line> lines) {
++        List<StatementEntry> entries = new ArrayList<>();
++        BigDecimal runningBalance = LateFeeConstants.NO_FEE;
++        for (Line line : lines) {
++            runningBalance = applyToBalance(runningBalance, line);
++            entries.add(new StatementEntry(line.type(), line.at(), line.amount(), line.sourceId(), line.reason(),
++                    runningBalance));
++        }
++        return entries;
++    }
++
++    private BigDecimal applyToBalance(BigDecimal balance, Line line) {
++        return line.type().isFeeCharge() ? balance.add(line.amount()) : balance.subtract(line.amount());
++    }
++
++    private record Line(StatementEntryType type, Instant at, BigDecimal amount, Long sourceId, String reason) {
++    }
++}
+diff --git a/src/main/java/com/example/library/shared/controller/LibraryController.java b/src/main/java/com/example/library/shared/controller/LibraryController.java
+index cbe2ce6..237eb78 100644
+--- a/src/main/java/com/example/library/shared/controller/LibraryController.java
++++ b/src/main/java/com/example/library/shared/controller/LibraryController.java
+@@ -12,6 +12,8 @@ import com.example.library.fees.config.PaymentConstants;
+ import com.example.library.fees.dto.PaymentRequest;
+ import com.example.library.fees.dto.PaymentResponse;
+ import com.example.library.fees.config.WaiverConstants;
++import com.example.library.fees.config.StatementConstants;
++import com.example.library.fees.dto.MemberStatementResponse;
+ import com.example.library.fees.dto.WaiverRequest;
+ import com.example.library.fees.dto.WaiverResponse;
+ import com.example.library.lending.config.ReservationConstants;
+@@ -153,6 +155,11 @@ public class LibraryController {
+         return facade.listWaivers(memberId);
+     }
+ 
++    @GetMapping(path = StatementConstants.MEMBER_STATEMENT_PATH, produces = MediaType.APPLICATION_JSON_VALUE)
++    public MemberStatementResponse getStatement(@PathVariable Long memberId) {
++        return facade.getStatement(memberId);
++    }
++
+     @GetMapping(path = "/members", produces = MediaType.APPLICATION_JSON_VALUE)
+     public List<MemberResponse> listMembers() {
+         return facade.listMembers();
+diff --git a/src/main/java/com/example/library/shared/service/LibraryFacade.java b/src/main/java/com/example/library/shared/service/LibraryFacade.java
+index 6e0c1a8..4904b19 100644
+--- a/src/main/java/com/example/library/shared/service/LibraryFacade.java
++++ b/src/main/java/com/example/library/shared/service/LibraryFacade.java
+@@ -41,6 +41,9 @@ import com.example.library.fees.mapper.WaiverMapper;
+ import com.example.library.fees.dto.WaiverRequest;
+ import com.example.library.fees.dto.WaiverResponse;
+ import com.example.library.fees.service.WaiverService;
++import com.example.library.fees.dto.MemberStatementResponse;
++import com.example.library.fees.mapper.MemberStatementMapper;
++import com.example.library.fees.service.MemberStatementService;
+ import com.example.library.lending.controller.OverdueReportWebAdapter;
+ import com.example.library.lending.service.ReservationService;
+ import com.example.library.lending.dto.ReserveCommand;
+@@ -89,6 +92,8 @@ public class LibraryFacade {
+     private final DamagedCopiesService damagedCopiesService;
+     private final WaiverService waiverService;
+     private final WaiverMapper waiverMapper;
++    private final MemberStatementService memberStatementService;
++    private final MemberStatementMapper memberStatementMapper;
+ 
+     public LibraryFacade(BookService bookService, MemberService memberService, CopyService copyService,
+             LendingService lendingService, BookMapper bookMapper, MemberMapper memberMapper,
+@@ -101,13 +106,15 @@ public class LibraryFacade {
+             MemberSummaryMapper memberSummaryMapper, PopularBooksService popularBooksService,
+             PopularBooksMapper popularBooksMapper, HeldCopiesWebAdapter heldCopiesWebAdapter,
+             ReturnCommandMapping returnMapper, DamagedCopiesService damagedCopiesService,
+-            WaiverService waiverService, WaiverMapper waiverMapper) {
++            WaiverService waiverService, WaiverMapper waiverMapper, MemberStatementService memberStatementService,
++            MemberStatementMapper memberStatementMapper) {
+         this(bookService, memberService, copyService, lendingService, bookMapper, memberMapper, copyMapper,
+                 overdueReportWebAdapter, new LoanHistoryAssembler(new LoanHistoryReadFacade(loanHistoryService, null, false), loanMapper,
+                         null, false),
+                 memberBlockedResolver, reservationService, reservationMapper, memberBalanceResolver, paymentService,
+                 paymentMapper, memberSummaryService, memberSummaryMapper, popularBooksService, popularBooksMapper,
+-                heldCopiesWebAdapter, returnMapper, damagedCopiesService, waiverService, waiverMapper);
++                heldCopiesWebAdapter, returnMapper, damagedCopiesService, waiverService, waiverMapper,
++                memberStatementService, memberStatementMapper);
+     }
+ 
+     @Autowired
+@@ -122,7 +129,10 @@ public class LibraryFacade {
+             MemberSummaryMapper memberSummaryMapper, PopularBooksService popularBooksService,
+             PopularBooksMapper popularBooksMapper, HeldCopiesWebAdapter heldCopiesWebAdapter,
+             ReturnCommandMapping returnMapper, DamagedCopiesService damagedCopiesService,
+-            WaiverService waiverService, WaiverMapper waiverMapper) {
++            WaiverService waiverService, WaiverMapper waiverMapper, MemberStatementService memberStatementService,
++            MemberStatementMapper memberStatementMapper) {
++        this.memberStatementService = memberStatementService;
++        this.memberStatementMapper = memberStatementMapper;
+         this.damagedCopiesService = damagedCopiesService;
+         this.waiverService = waiverService;
+         this.waiverMapper = waiverMapper;
+@@ -251,6 +261,11 @@ public class LibraryFacade {
+         return waiverService.listForMember(memberId).stream().map(waiverMapper::toResponse).toList();
+     }
+ 
++    @Transactional(readOnly = true)
++    public MemberStatementResponse getStatement(Long memberId) {
++        return memberStatementMapper.toResponse(memberStatementService.statementOf(memberId));
++    }
++
+     @ExpiresHolds
+     public CopyResponse checkout(Long copyId, CheckoutRequest request) {
+         return copyMapper.toResponse(lendingService.checkout(copyId, request.memberId(), request.loanDays()));
+diff --git a/src/test/java/com/example/library/fees/service/AbstractMemberStatementTestBase.java b/src/test/java/com/example/library/fees/service/AbstractMemberStatementTestBase.java
+new file mode 100644
+index 0000000..3e90761
+--- /dev/null
++++ b/src/test/java/com/example/library/fees/service/AbstractMemberStatementTestBase.java
+@@ -0,0 +1,262 @@
++package com.example.library.fees.service;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.hamcrest.Matchers.nullValue;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
++import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import java.time.Duration;
++import java.util.UUID;
++
++import com.example.library.shared.clock.FixedClockConfig;
++import com.example.library.shared.clock.MutableClock;
++import com.example.library.shared.clock.MutableClockConfig;
++import com.fasterxml.jackson.databind.JsonNode;
++import com.fasterxml.jackson.databind.ObjectMapper;
++
++import org.junit.jupiter.api.BeforeEach;
++import org.junit.jupiter.api.Test;
++import org.springframework.beans.factory.annotation.Autowired;
++import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
++import org.springframework.boot.test.context.SpringBootTest;
++import org.springframework.context.annotation.Import;
++import org.springframework.http.MediaType;
++import org.springframework.test.web.servlet.MockMvc;
++import org.springframework.test.web.servlet.ResultActions;
++
++/**
++ * The account statement against the real flows. Runs once with the default balance path and once with
++ * {@code library.balance.v2-enabled=true}; the statement must end on the member's balance on both.
++ */
++@SpringBootTest
++@AutoConfigureMockMvc
++@Import(MutableClockConfig.class)
++abstract class AbstractMemberStatementTestBase {
++
++    @Autowired
++    MockMvc mvc;
++
++    @Autowired
++    ObjectMapper mapper;
++
++    @Autowired
++    MutableClock clock;
++
++    @BeforeEach
++    void resetClock() {
++        clock.set(FixedClockConfig.NOW);
++    }
++
++    private long createId(String path, String json) throws Exception {
++        String body = mvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(json))
++                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
++        return mapper.readTree(body).get("id").asLong();
++    }
++
++    private long newMember() throws Exception {
++        return createId("/members", "{\"name\":\"Ada\",\"email\":\"" + UUID.randomUUID() + "@example.com\"}");
++    }
++
++    private long newCopy() throws Exception {
++        long bookId = createId("/books", "{\"title\":\"Dune\",\"author\":\"Frank Herbert\"}");
++        return createId("/books/" + bookId + "/copies", "{}");
++    }
++
++    private void checkOut(long copyId, long memberId, int loanDays) throws Exception {
++        mvc.perform(post("/copies/" + copyId + "/checkout").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"memberId\":" + memberId + ",\"loanDays\":" + loanDays + "}")).andExpect(status().isOk());
++    }
++
++    private void returnAfter(long copyId, Duration after) throws Exception {
++        clock.set(FixedClockConfig.NOW.plus(after));
++        mvc.perform(post("/copies/" + copyId + "/return")).andExpect(status().isOk());
++    }
++
++    /** Charges the member the 15.00 replacement fee at the current clock time. */
++    private long lostCopyFee(long memberId) throws Exception {
++        long copyId = newCopy();
++        checkOut(copyId, memberId, 14);
++        mvc.perform(post("/copies/" + copyId + "/lost")).andExpect(status().isOk());
++        return loanIdOf(memberId);
++    }
++
++    private long loanIdOf(long memberId) throws Exception {
++        String body = mvc.perform(get("/members/" + memberId + "/loans")).andExpect(status().isOk()).andReturn()
++                .getResponse().getContentAsString();
++        return mapper.readTree(body).get(0).get("id").asLong();
++    }
++
++    private ResultActions pay(long memberId, String amount) throws Exception {
++        return mvc.perform(post("/members/" + memberId + "/payments").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":" + amount + "}"));
++    }
++
++    private ResultActions waive(long memberId, String amount, String reason) throws Exception {
++        return mvc.perform(post("/members/" + memberId + "/waivers").contentType(MediaType.APPLICATION_JSON)
++                .content("{\"amount\":" + amount + ",\"reason\":\"" + reason + "\"}"));
++    }
++
++    private String getBody(String path) throws Exception {
++        return mvc.perform(get(path)).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
++    }
++
++    @Test
++    void statementListsFeesWaiversAndPaymentsInOrderWithTheRunningBalance() throws Exception {
++        long memberId = newMember();
++        long loanId = lostCopyFee(memberId);
++        clock.set(FixedClockConfig.NOW.plus(Duration.ofDays(1)));
++        waive(memberId, "10.00", "Library closed for renovation").andExpect(status().isCreated());
++        clock.set(FixedClockConfig.NOW.plus(Duration.ofDays(2)));
++        pay(memberId, "4.25").andExpect(status().isCreated());
++
++        mvc.perform(get("/members/" + memberId + "/statement")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.memberId").value(memberId))
++                .andExpect(jsonPath("$.balance").value(0.75))
++                .andExpect(jsonPath("$.entries.length()").value(3))
++                .andExpect(jsonPath("$.entries[0].type").value("REPLACEMENT_FEE"))
++                .andExpect(jsonPath("$.entries[0].at").value(FixedClockConfig.NOW.toString()))
++                .andExpect(jsonPath("$.entries[0].amount").value(15.00))
++                .andExpect(jsonPath("$.entries[0].loanId").value(loanId))
++                .andExpect(jsonPath("$.entries[0].reason").value(nullValue()))
++                .andExpect(jsonPath("$.entries[0].runningBalance").value(15.00))
++                .andExpect(jsonPath("$.entries[1].type").value("WAIVER"))
++                .andExpect(jsonPath("$.entries[1].at").value(FixedClockConfig.NOW.plus(Duration.ofDays(1)).toString()))
++                .andExpect(jsonPath("$.entries[1].amount").value(10.00))
++                .andExpect(jsonPath("$.entries[1].loanId").value(nullValue()))
++                .andExpect(jsonPath("$.entries[1].reason").value("Library closed for renovation"))
++                .andExpect(jsonPath("$.entries[1].runningBalance").value(5.00))
++                .andExpect(jsonPath("$.entries[2].type").value("PAYMENT"))
++                .andExpect(jsonPath("$.entries[2].amount").value(4.25))
++                .andExpect(jsonPath("$.entries[2].loanId").value(nullValue()))
++                .andExpect(jsonPath("$.entries[2].reason").value(nullValue()))
++                .andExpect(jsonPath("$.entries[2].runningBalance").value(0.75));
++    }
++
++    @Test
++    void lateFeeIsDatedAtTheReturnAndNamesItsLoan() throws Exception {
++        long memberId = newMember();
++        long copyId = newCopy();
++        checkOut(copyId, memberId, 1);
++        returnAfter(copyId, Duration.ofDays(5));
++        long loanId = loanIdOf(memberId);
++
++        mvc.perform(get("/members/" + memberId + "/statement")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.balance").value(1.00))
++                .andExpect(jsonPath("$.entries.length()").value(1))
++                .andExpect(jsonPath("$.entries[0].type").value("LATE_FEE"))
++                .andExpect(jsonPath("$.entries[0].at").value(FixedClockConfig.NOW.plus(Duration.ofDays(5)).toString()))
++                .andExpect(jsonPath("$.entries[0].amount").value(1.00))
++                .andExpect(jsonPath("$.entries[0].loanId").value(loanId))
++                .andExpect(jsonPath("$.entries[0].runningBalance").value(1.00));
++    }
++
++    @Test
++    void onTimeReturnsLoansStillOnLoanAndLessThanADayLateAreLeftOut() throws Exception {
++        long memberId = newMember();
++        long onTime = newCopy();
++        checkOut(onTime, memberId, 14);
++        returnAfter(onTime, Duration.ofDays(1));
++        clock.set(FixedClockConfig.NOW);
++        long fiveHoursLate = newCopy();
++        checkOut(fiveHoursLate, memberId, 1);
++        returnAfter(fiveHoursLate, Duration.ofDays(1).plusHours(5));
++        clock.set(FixedClockConfig.NOW);
++        long stillOut = newCopy();
++        checkOut(stillOut, memberId, 14);
++
++        mvc.perform(get("/members/" + memberId + "/statement")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.entries.length()").value(0))
++                .andExpect(jsonPath("$.balance").value(0.00));
++    }
++
++    @Test
++    void waiverAndPaymentAtTheSameMomentComeAfterTheChargeAndWaiversBeforePaymentsByAscendingId() throws Exception {
++        long memberId = newMember();
++        lostCopyFee(memberId);
++        pay(memberId, "4.00").andExpect(status().isCreated());
++        waive(memberId, "2.00", "Earlier").andExpect(status().isCreated());
++        waive(memberId, "1.00", "Later").andExpect(status().isCreated());
++
++        mvc.perform(get("/members/" + memberId + "/statement")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.balance").value(8.00))
++                .andExpect(jsonPath("$.entries[0].type").value("REPLACEMENT_FEE"))
++                .andExpect(jsonPath("$.entries[1].type").value("WAIVER"))
++                .andExpect(jsonPath("$.entries[1].reason").value("Earlier"))
++                .andExpect(jsonPath("$.entries[1].runningBalance").value(13.00))
++                .andExpect(jsonPath("$.entries[2].type").value("WAIVER"))
++                .andExpect(jsonPath("$.entries[2].reason").value("Later"))
++                .andExpect(jsonPath("$.entries[2].runningBalance").value(12.00))
++                .andExpect(jsonPath("$.entries[3].type").value("PAYMENT"))
++                .andExpect(jsonPath("$.entries[3].runningBalance").value(8.00));
++    }
++
++    @Test
++    void theLastRunningBalanceIsTheMembersBalanceAfterAWaiverOfTheExactRemainder() throws Exception {
++        long memberId = newMember();
++        lostCopyFee(memberId);
++        waive(memberId, "15.00", "Lost copy found").andExpect(status().isCreated());
++
++        mvc.perform(get("/members/" + memberId + "/statement")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.balance").value(0.00))
++                .andExpect(jsonPath("$.entries[1].runningBalance").value(0.00));
++        mvc.perform(get("/members/" + memberId)).andExpect(jsonPath("$.balance").value(0.00));
++    }
++
++    @Test
++    void memberWithNothingOnTheAccountHasNoEntriesAndZeroBalance() throws Exception {
++        long memberId = newMember();
++
++        mvc.perform(get("/members/" + memberId + "/statement")).andExpect(status().isOk())
++                .andExpect(jsonPath("$.memberId").value(memberId))
++                .andExpect(jsonPath("$.entries.length()").value(0))
++                .andExpect(jsonPath("$.balance").value(0.00));
++    }
++
++    @Test
++    void unknownMemberIsNotFound() throws Exception {
++        mvc.perform(get("/members/987654/statement")).andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
++    }
++
++    @Test
++    void removedMemberIsNotFoundEvenWithHistory() throws Exception {
++        long memberId = newMember();
++        lostCopyFee(memberId);
++        waive(memberId, "15.00", "Lost copy found").andExpect(status().isCreated());
++        mvc.perform(delete("/members/" + memberId)).andExpect(status().isNoContent());
++
++        mvc.perform(get("/members/" + memberId + "/statement")).andExpect(status().isNotFound())
++                .andExpect(jsonPath("$.code").value("NOT_FOUND"));
++    }
++
++    @Test
++    void nonNumericMemberIdIsInvalidParameter() throws Exception {
++        mvc.perform(get("/members/abc/statement")).andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value("INVALID_PARAMETER"))
++                .andExpect(jsonPath("$.field").value("memberId"));
++    }
++
++    @Test
++    void readingTheStatementChangesNothing() throws Exception {
++        long memberId = newMember();
++        lostCopyFee(memberId);
++        pay(memberId, "4.00").andExpect(status().isCreated());
++        waive(memberId, "2.00", "Goodwill").andExpect(status().isCreated());
++        String statementPath = "/members/" + memberId + "/statement";
++        String memberPath = "/members/" + memberId;
++        String before = getBody(memberPath) + getBody("/members/" + memberId + "/loans")
++                + getBody("/members/" + memberId + "/payments") + getBody("/members/" + memberId + "/waivers");
++
++        String first = getBody(statementPath);
++        String second = getBody(statementPath);
++
++        assertThat(second).isEqualTo(first);
++        assertThat(getBody(memberPath) + getBody("/members/" + memberId + "/loans")
++                + getBody("/members/" + memberId + "/payments") + getBody("/members/" + memberId + "/waivers"))
++                .isEqualTo(before);
++        assertThat(mapper.readTree(first).get("balance").decimalValue()).isEqualByComparingTo("9.00");
++    }
++}
+diff --git a/src/test/java/com/example/library/fees/service/MemberStatementIntegrationTest.java b/src/test/java/com/example/library/fees/service/MemberStatementIntegrationTest.java
+new file mode 100644
+index 0000000..6b5c570
+--- /dev/null
++++ b/src/test/java/com/example/library/fees/service/MemberStatementIntegrationTest.java
+@@ -0,0 +1,4 @@
++package com.example.library.fees.service;
++
++class MemberStatementIntegrationTest extends AbstractMemberStatementTestBase {
++}
+diff --git a/src/test/java/com/example/library/fees/service/MemberStatementV2IntegrationTest.java b/src/test/java/com/example/library/fees/service/MemberStatementV2IntegrationTest.java
+new file mode 100644
+index 0000000..1e3696a
+--- /dev/null
++++ b/src/test/java/com/example/library/fees/service/MemberStatementV2IntegrationTest.java
+@@ -0,0 +1,7 @@
++package com.example.library.fees.service;
++
++import org.springframework.test.context.TestPropertySource;
++
++@TestPropertySource(properties = "library.balance.v2-enabled=true")
++class MemberStatementV2IntegrationTest extends AbstractMemberStatementTestBase {
++}
+diff --git a/src/test/java/com/example/library/fees/service/StatementEntryAssemblerTest.java b/src/test/java/com/example/library/fees/service/StatementEntryAssemblerTest.java
+new file mode 100644
+index 0000000..d3bff51
+--- /dev/null
++++ b/src/test/java/com/example/library/fees/service/StatementEntryAssemblerTest.java
+@@ -0,0 +1,117 @@
++package com.example.library.fees.service;
++
++import static org.assertj.core.api.Assertions.assertThat;
++import static org.assertj.core.groups.Tuple.tuple;
++
++import java.math.BigDecimal;
++import java.time.Instant;
++import java.util.List;
++
++import com.example.library.fees.model.Payment;
++import com.example.library.fees.model.StatementEntry;
++import com.example.library.fees.model.StatementEntryType;
++import com.example.library.fees.model.Waiver;
++import com.example.library.lending.model.Loan;
++
++import org.junit.jupiter.api.Test;
++
++class StatementEntryAssemblerTest {
++
++    private final StatementEntryAssembler assembler = new StatementEntryAssembler();
++
++    private static final Instant T1 = Instant.parse("2026-12-01T10:00:00Z");
++    private static final Instant T2 = Instant.parse("2026-12-02T09:30:00Z");
++    private static final Instant T3 = Instant.parse("2026-12-03T08:51:55Z");
++
++    private static Loan loan(long id, Instant returnedAt, String lateFee, String replacementFee) {
++        Loan loan = new Loan();
++        loan.setId(id);
++        loan.setReturnedAt(returnedAt);
++        loan.setLateFee(lateFee == null ? null : new BigDecimal(lateFee));
++        loan.setReplacementFee(replacementFee == null ? null : new BigDecimal(replacementFee));
++        return loan;
++    }
++
++    private static Waiver waiver(long id, Instant at, String amount, String reason) {
++        Waiver waiver = new Waiver();
++        waiver.setId(id);
++        waiver.setWaivedAt(at);
++        waiver.setAmount(new BigDecimal(amount));
++        waiver.setReason(reason);
++        return waiver;
++    }
++
++    private static Payment payment(long id, Instant at, String amount) {
++        Payment payment = new Payment();
++        payment.setId(id);
++        payment.setPaidAt(at);
++        payment.setAmount(new BigDecimal(amount));
++        return payment;
++    }
++
++    @Test
++    void lateAndReplacementFeeOfOneLoanAreTwoChargesAtTheReturnTime() {
++        List<StatementEntry> entries = assembler.assemble(List.of(loan(7, T1, "1.00", "15.00")), List.of(), List.of());
++
++        assertThat(entries).extracting(StatementEntry::type, StatementEntry::at, StatementEntry::sourceId,
++                StatementEntry::runningBalance).containsExactly(
++                        tuple(StatementEntryType.LATE_FEE, T1, 7L, new BigDecimal("1.00")),
++                        tuple(StatementEntryType.REPLACEMENT_FEE, T1, 7L,
++                                new BigDecimal("16.00")));
++    }
++
++    @Test
++    void zeroMissingAndUnsetFeesAddNothing() {
++        List<StatementEntry> entries = assembler.assemble(List.of(loan(1, T1, "0.00", null), loan(2, T2, null, null)),
++                List.of(), List.of());
++
++        assertThat(entries).isEmpty();
++    }
++
++    @Test
++    void entriesFollowTheTimeTheyHappenedNotTheirType() {
++        List<StatementEntry> entries = assembler.assemble(List.of(loan(1, T1, "1.00", null), loan(2, T3, "2.00", null)),
++                List.of(payment(5, T2, "0.50")), List.of(waiver(4, T2, "0.25", "Goodwill")));
++
++        assertThat(entries).extracting(StatementEntry::type).containsExactly(StatementEntryType.LATE_FEE,
++                StatementEntryType.WAIVER, StatementEntryType.PAYMENT, StatementEntryType.LATE_FEE);
++    }
++
++    @Test
++    void atTheSameInstantFeeChargesComeFirstThenWaiversThenPaymentsEachByAscendingId() {
++        List<StatementEntry> entries = assembler.assemble(List.of(loan(9, T1, "3.00", null)),
++                List.of(payment(1, T1, "0.50")),
++                List.of(waiver(5, T1, "0.25", "Later"), waiver(2, T1, "0.25", "Earlier")));
++
++        assertThat(entries).extracting(StatementEntry::type, StatementEntry::sourceId).containsExactly(
++                tuple(StatementEntryType.LATE_FEE, 9L),
++                tuple(StatementEntryType.WAIVER, 2L),
++                tuple(StatementEntryType.WAIVER, 5L),
++                tuple(StatementEntryType.PAYMENT, 1L));
++    }
++
++    @Test
++    void chargesOfTheSameInstantOrderByLoanIdBeforeTheirType() {
++        List<StatementEntry> entries = assembler.assemble(List.of(loan(8, T1, null, "15.00"), loan(3, T1, "1.00", null)),
++                List.of(), List.of());
++
++        assertThat(entries).extracting(StatementEntry::sourceId).containsExactly(3L, 8L);
++    }
++
++    @Test
++    void runningBalanceAddsChargesTakesOffCreditsAndEndsOnTheirDifference() {
++        List<StatementEntry> entries = assembler.assemble(List.of(loan(7, T1, null, "15.00")),
++                List.of(payment(2, T3, "4.25")), List.of(waiver(1, T2, "10.00", "Closed")));
++
++        assertThat(entries).extracting(StatementEntry::runningBalance).containsExactly(new BigDecimal("15.00"),
++                new BigDecimal("5.00"), new BigDecimal("0.75"));
++    }
++
++    @Test
++    void waiversKeepTheirReasonAndPaymentsHaveNone() {
++        List<StatementEntry> entries = assembler.assemble(List.of(loan(7, T1, null, "15.00")),
++                List.of(payment(2, T3, "4.25")), List.of(waiver(1, T2, "10.00", "Closed")));
++
++        assertThat(entries).extracting(StatementEntry::reason).containsExactly(null, "Closed", null);
++    }
++}
+diff --git a/src/test/java/com/example/library/shared/service/LibraryFacadeRenewMockTest.java b/src/test/java/com/example/library/shared/service/LibraryFacadeRenewMockTest.java
+index 4d6591d..205f7d8 100644
+--- a/src/test/java/com/example/library/shared/service/LibraryFacadeRenewMockTest.java
++++ b/src/test/java/com/example/library/shared/service/LibraryFacadeRenewMockTest.java
+@@ -46,7 +46,9 @@ class LibraryFacadeRenewMockTest {
+             mock(com.example.library.lending.mapper.ReturnMapper.class),
+             mock(com.example.library.catalog.service.DamagedCopiesService.class),
+             mock(com.example.library.fees.service.WaiverService.class),
+-            mock(com.example.library.fees.mapper.WaiverMapper.class));
++            mock(com.example.library.fees.mapper.WaiverMapper.class),
++            mock(com.example.library.fees.service.MemberStatementService.class),
++            mock(com.example.library.fees.mapper.MemberStatementMapper.class));
+ 
+     @Test
+     void renewMapsTheRenewedCopyReturnedByTheLendingService() {
