@@ -55,6 +55,7 @@ Return NONE if nothing is wrong. Do not report style the repo itself does not fo
 
 - **Scope + logic reviewer** (mid-tier): both briefs pasted in full. First returns one row per AC and edge case: `id | met / not met / unclear | code quote`. Then findings: domain and behaviour bugs.
 - **Conventions reviewer** (cheap): `backend-dev-guidelines` SKILL.md plus only the resources the changed files touch (tests → testing.md, GraphQL → graphql.md, ...). House rules always apply. For every changed controller and service, list its injected fields and cross-feature imports and check each against the **Layers** rule.
+- **Test reviewer** (mid-tier), whenever the PR changes or should have changed tests: the whole testing skill, `<repo>/.agents/skills/*testing*/SKILL.md` if present, else `backend-dev-guidelines/resources/testing.md`. Returns one row per changed test file, then findings: `file | clean / breaks rule (quoted)`. Also flag AC and edge cases with no test. Existing tests breaking the same rule do not cancel a finding on new test code.
 
 ## 4. Verify (main agent)
 
@@ -92,6 +93,7 @@ Add one general (non-file) comment only when there are blockers, one line: `Two 
 
 Show the user:
 - the AC table (`AC | status`),
+- REQUIRED: the test table (`test file | testing skill used | verdict`), even when everything is clean,
 - the comment table (`# | file:line | severity | comment`),
 - notes (out of scope, doc-vs-AC conflicts) and dropped findings with the reason, one line each.
 
