@@ -1,0 +1,15 @@
+{
+  "HiddenPassed": 22,
+  "HiddenTotal": 22,
+  "ExistingTests": "PASS",
+  "ChangedCoverage": 99.2,
+  "CpdBlocks": 0,
+  "CpdDelta": 0,
+  "PmdViolations": 10,
+  "PmdDelta": 1,
+  "LinesAdded": 319,
+  "LinesRemoved": 5,
+  "FilesTouched": 6,
+  "Cost": 0.1935518,
+  "Minutes": 4.0
+}

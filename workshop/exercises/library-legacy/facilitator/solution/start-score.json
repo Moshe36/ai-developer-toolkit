@@ -1,0 +1,94 @@
+{
+  "Passed": 0,
+  "Total": 22,
+  "Results": [
+    {
+      "Name": "check_01",
+      "Passed": false
+    },
+    {
+      "Name": "check_02",
+      "Passed": false
+    },
+    {
+      "Name": "check_03",
+      "Passed": false
+    },
+    {
+      "Name": "check_04",
+      "Passed": false
+    },
+    {
+      "Name": "check_05",
+      "Passed": false
+    },
+    {
+      "Name": "check_06",
+      "Passed": false
+    },
+    {
+      "Name": "check_07",
+      "Passed": false
+    },
+    {
+      "Name": "check_08",
+      "Passed": false
+    },
+    {
+      "Name": "check_09",
+      "Passed": false
+    },
+    {
+      "Name": "check_10",
+      "Passed": false
+    },
+    {
+      "Name": "check_11",
+      "Passed": false
+    },
+    {
+      "Name": "check_12",
+      "Passed": false
+    },
+    {
+      "Name": "check_13",
+      "Passed": false
+    },
+    {
+      "Name": "check_14",
+      "Passed": false
+    },
+    {
+      "Name": "check_15",
+      "Passed": false
+    },
+    {
+      "Name": "check_16",
+      "Passed": false
+    },
+    {
+      "Name": "check_17",
+      "Passed": false
+    },
+    {
+      "Name": "check_18",
+      "Passed": false
+    },
+    {
+      "Name": "check_19",
+      "Passed": false
+    },
+    {
+      "Name": "check_20",
+      "Passed": false
+    },
+    {
+      "Name": "check_21",
+      "Passed": false
+    },
+    {
+      "Name": "check_22",
+      "Passed": false
+    }
+  ]
+}

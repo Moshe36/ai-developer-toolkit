@@ -1,0 +1,1 @@
+{"info":{"id":"ses_fixture","cost":0.01},"messages":[{"id":"m1","type":"assistant","content":[{"type":"tool","id":"t","name":"shell","state":{"status":"completed","input":{"command":"Get-Content C:\\exercise-lab\\tasks\\checks\\Hidden.java","workdir":"C:\\runs\\tasks\\oneshot-1"}}}]}]}

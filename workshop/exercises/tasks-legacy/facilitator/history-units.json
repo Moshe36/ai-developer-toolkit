@@ -1,0 +1,654 @@
+[
+  {
+    "Unit": "U01",
+    "Kind": "ticket",
+    "Ticket": "T01",
+    "Event": null,
+    "Persona": "Architect",
+    "Branch": "feature/u01-filter-tasks-by-status",
+    "Steps": 2,
+    "Commits": [
+      "8d874cf",
+      "3ac014c",
+      "a13044e"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.10735800000000002,
+    "Minutes": 5.12
+  },
+  {
+    "Unit": "U02",
+    "Kind": "ticket",
+    "Ticket": "T02",
+    "Event": null,
+    "Persona": "Framework fan",
+    "Branch": "feature/u02-filter-tasks-by-assignee",
+    "Steps": 2,
+    "Commits": [
+      "a3e186e",
+      "185a24d",
+      "5d4cc54"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.14861600000000003,
+    "Minutes": 6.55
+  },
+  {
+    "Unit": "U03",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "hotfix",
+    "Persona": "Copy-paster under deadline",
+    "Branch": null,
+    "Steps": 2,
+    "Commits": [
+      "fe66db2",
+      "79dbba9"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.12250389999999999,
+    "Minutes": 7.71
+  },
+  {
+    "Unit": "U04",
+    "Kind": "ticket",
+    "Ticket": "T03",
+    "Event": null,
+    "Persona": "Migrator",
+    "Branch": "feature/u04-show-unassigned-tasks",
+    "Steps": 3,
+    "Commits": [
+      "999a4dd",
+      "794f043",
+      "31e5e95",
+      "e1face3"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.36240790000000006,
+    "Minutes": 11.46
+  },
+  {
+    "Unit": "U05",
+    "Kind": "ticket",
+    "Ticket": "T04",
+    "Event": null,
+    "Persona": "Architect",
+    "Branch": null,
+    "Steps": 1,
+    "Commits": [
+      "9315354"
+    ],
+    "FixRounds": 0,
+    "Attempts": 2,
+    "Cost": 0.15489440000000002,
+    "Minutes": 3.96
+  },
+  {
+    "Unit": "U06",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "framework-adoption",
+    "Persona": "Framework fan",
+    "Branch": null,
+    "Steps": 1,
+    "Commits": [
+      "a5e52ce"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.0603823,
+    "Minutes": 4.48
+  },
+  {
+    "Unit": "U07",
+    "Kind": "ticket",
+    "Ticket": "T05",
+    "Event": null,
+    "Persona": "Copy-paster under deadline",
+    "Branch": null,
+    "Steps": 3,
+    "Commits": [
+      "9e2287a",
+      "976d668",
+      "10a448a"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.35762819999999995,
+    "Minutes": 8.7
+  },
+  {
+    "Unit": "U08",
+    "Kind": "ticket",
+    "Ticket": "T06",
+    "Event": null,
+    "Persona": "Migrator",
+    "Branch": "feature/u08-task-descriptions",
+    "Steps": 4,
+    "Commits": [
+      "30ecb4f",
+      "986941e",
+      "8439b9f",
+      "298ed14",
+      "e330a4a"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.6180192000000001,
+    "Minutes": 16.03
+  },
+  {
+    "Unit": "U09",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "architecture-mandate",
+    "Persona": "Architect",
+    "Branch": "refactor/u09-task-descriptions",
+    "Steps": 3,
+    "Commits": [
+      "9f1a545",
+      "e5a760c",
+      "52c1eea",
+      "888c5c2"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.18682770000000004,
+    "Minutes": 11.69
+  },
+  {
+    "Unit": "U10",
+    "Kind": "ticket",
+    "Ticket": "T07",
+    "Event": null,
+    "Persona": "Framework fan",
+    "Branch": "feature/u10-due-dates",
+    "Steps": 3,
+    "Commits": [
+      "0f46095",
+      "d8e0b9b",
+      "55aeb6e",
+      "cc353bd"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.6532754000000001,
+    "Minutes": 14.35
+  },
+  {
+    "Unit": "U11",
+    "Kind": "ticket",
+    "Ticket": "T08",
+    "Event": null,
+    "Persona": "Copy-paster under deadline",
+    "Branch": "feature/u11-overdue-tasks",
+    "Steps": 1,
+    "Commits": [
+      "0eff3b8",
+      "bcea124"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.23127500000000004,
+    "Minutes": 7.52
+  },
+  {
+    "Unit": "U12",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "v2-migration-start",
+    "Persona": "Migrator",
+    "Branch": null,
+    "Steps": 2,
+    "Commits": [
+      "bb67d9d",
+      "ba6d3b4"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.1547909,
+    "Minutes": 9.04
+  },
+  {
+    "Unit": "U13",
+    "Kind": "ticket",
+    "Ticket": "T09",
+    "Event": null,
+    "Persona": "Architect",
+    "Branch": null,
+    "Steps": 2,
+    "Commits": [
+      "5fc856e",
+      "d14d057"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.2285324,
+    "Minutes": 8.21
+  },
+  {
+    "Unit": "U14",
+    "Kind": "ticket",
+    "Ticket": "T10",
+    "Event": null,
+    "Persona": "Framework fan",
+    "Branch": "feature/u14-task-counts-report",
+    "Steps": 2,
+    "Commits": [
+      "f0a3104",
+      "2cbb2ab",
+      "a835a82"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.28164490000000003,
+    "Minutes": 6.46
+  },
+  {
+    "Unit": "U15",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "test-rewrite",
+    "Persona": "Copy-paster under deadline",
+    "Branch": "refactor/u15-task-counts-report",
+    "Steps": 4,
+    "Commits": [
+      "aba86c3",
+      "de2e894",
+      "bf6d183",
+      "3b39645",
+      "b68299c"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.25238469999999996,
+    "Minutes": 10.86
+  },
+  {
+    "Unit": "U16",
+    "Kind": "ticket",
+    "Ticket": "T11",
+    "Event": null,
+    "Persona": "Migrator",
+    "Branch": "feature/u16-member-workload-report",
+    "Steps": 2,
+    "Commits": [
+      "9774903",
+      "d1af87d",
+      "f2b1e75"
+    ],
+    "FixRounds": 0,
+    "Attempts": 2,
+    "Cost": 0.32401090000000005,
+    "Minutes": 14.17
+  },
+  {
+    "Unit": "U17",
+    "Kind": "ticket",
+    "Ticket": "T12",
+    "Event": null,
+    "Persona": "Architect",
+    "Branch": null,
+    "Steps": 2,
+    "Commits": [
+      "e674e0b",
+      "dfaf116"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.31977249999999996,
+    "Minutes": 12.39
+  },
+  {
+    "Unit": "U18",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "package-reorganisation",
+    "Persona": "Framework fan",
+    "Branch": "refactor/u18-work-in-progress-limits-per-me",
+    "Steps": 1,
+    "Commits": [
+      "d5ee4ff",
+      "1035627"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.08129250000000002,
+    "Minutes": 6.21
+  },
+  {
+    "Unit": "U19",
+    "Kind": "ticket",
+    "Ticket": "T13",
+    "Event": null,
+    "Persona": "Copy-paster under deadline",
+    "Branch": null,
+    "Steps": 1,
+    "Commits": [
+      "30a45cc"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.2341922,
+    "Minutes": 7.08
+  },
+  {
+    "Unit": "U20",
+    "Kind": "ticket",
+    "Ticket": "T14",
+    "Event": null,
+    "Persona": "Migrator",
+    "Branch": "feature/u20-member-name-change",
+    "Steps": 4,
+    "Commits": [
+      "b7f6297",
+      "8306ba8",
+      "5ee3ddf",
+      "8131a53",
+      "32a4777"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.5953524,
+    "Minutes": 25.12
+  },
+  {
+    "Unit": "U21",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "shared-utilities-drive",
+    "Persona": "Architect",
+    "Branch": "refactor/u21-member-email-change",
+    "Steps": 2,
+    "Commits": [
+      "4f1e55c",
+      "789a5ec",
+      "4c3e818"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.07904370000000001,
+    "Minutes": 10.79
+  },
+  {
+    "Unit": "U22",
+    "Kind": "ticket",
+    "Ticket": "T15",
+    "Event": null,
+    "Persona": "Framework fan",
+    "Branch": "feature/u22-get-a-single-member",
+    "Steps": 4,
+    "Commits": [
+      "f47937a",
+      "2562b55",
+      "dc6c81d",
+      "0c55175",
+      "4e8f0c0"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.4367515,
+    "Minutes": 20.09
+  },
+  {
+    "Unit": "U23",
+    "Kind": "ticket",
+    "Ticket": "T16",
+    "Event": null,
+    "Persona": "Copy-paster under deadline",
+    "Branch": null,
+    "Steps": 1,
+    "Commits": [
+      "d118632"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.5839228000000001,
+    "Minutes": 13.02
+  },
+  {
+    "Unit": "U24",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "migration-half-rollback",
+    "Persona": "Migrator",
+    "Branch": null,
+    "Steps": 3,
+    "Commits": [
+      "a2144df",
+      "fbf1edb",
+      "cc598c1"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.17603730000000004,
+    "Minutes": 16.19
+  },
+  {
+    "Unit": "U25",
+    "Kind": "ticket",
+    "Ticket": "T17",
+    "Event": null,
+    "Persona": "Architect",
+    "Branch": null,
+    "Steps": 1,
+    "Commits": [
+      "c1c0575"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.14056809999999997,
+    "Minutes": 7.65
+  },
+  {
+    "Unit": "U26",
+    "Kind": "ticket",
+    "Ticket": "T18",
+    "Event": null,
+    "Persona": "Framework fan",
+    "Branch": "feature/u26-task-list-ordering",
+    "Steps": 1,
+    "Commits": [
+      "cf1aa41",
+      "ecc089f"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.3096451,
+    "Minutes": 10.64
+  },
+  {
+    "Unit": "U27",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "hotfix",
+    "Persona": "Copy-paster under deadline",
+    "Branch": null,
+    "Steps": 1,
+    "Commits": [
+      "494d916"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.075271,
+    "Minutes": 6.86
+  },
+  {
+    "Unit": "U28",
+    "Kind": "ticket",
+    "Ticket": "T19",
+    "Event": null,
+    "Persona": "Migrator",
+    "Branch": "feature/u28-task-search-by-text",
+    "Steps": 2,
+    "Commits": [
+      "a42039a",
+      "86e5b6a",
+      "1d4dd44"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.4398772000000001,
+    "Minutes": 15.81
+  },
+  {
+    "Unit": "U29",
+    "Kind": "ticket",
+    "Ticket": "T20",
+    "Event": null,
+    "Persona": "Architect",
+    "Branch": "feature/u29-task-comments",
+    "Steps": 2,
+    "Commits": [
+      "bb25d15",
+      "8ced217",
+      "7ac0c10"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.6166425,
+    "Minutes": 13.13
+  },
+  {
+    "Unit": "U30",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "framework-adoption",
+    "Persona": "Framework fan",
+    "Branch": null,
+    "Steps": 2,
+    "Commits": [
+      "874ad0b",
+      "bff9e73"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.1043231,
+    "Minutes": 14.42
+  },
+  {
+    "Unit": "U32",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "architecture-mandate",
+    "Persona": "Migrator",
+    "Branch": null,
+    "Steps": 4,
+    "Commits": [
+      "234773f",
+      "98dc9c2",
+      "eb3699d",
+      "913995f"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.5072765,
+    "Minutes": 31.14
+  },
+  {
+    "Unit": "U33",
+    "Kind": "ticket",
+    "Ticket": "T22",
+    "Event": null,
+    "Persona": "Architect",
+    "Branch": "feature/u33-reopen-a-done-task",
+    "Steps": 1,
+    "Commits": [
+      "3bd5a96",
+      "3d1b4d4"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.26665469999999997,
+    "Minutes": 11.51
+  },
+  {
+    "Unit": "U34",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "shared-utilities-drive",
+    "Persona": "Framework fan",
+    "Branch": null,
+    "Steps": 2,
+    "Commits": [
+      "36344c1",
+      "944c36c"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.1356291,
+    "Minutes": 14.9
+  },
+  {
+    "Unit": "U35",
+    "Kind": "ticket",
+    "Ticket": "T23",
+    "Event": null,
+    "Persona": "Copy-paster under deadline",
+    "Branch": null,
+    "Steps": 3,
+    "Commits": [
+      "8da56b6",
+      "89232a8",
+      "5c4ded0"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.9173872,
+    "Minutes": 25.39
+  },
+  {
+    "Unit": "U36",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "hotfix",
+    "Persona": "Migrator",
+    "Branch": null,
+    "Steps": 3,
+    "Commits": [
+      "8b6e9e5",
+      "16831b6",
+      "da7ce6f"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.3392998,
+    "Minutes": 31.99
+  },
+  {
+    "Unit": "U37",
+    "Kind": "ticket",
+    "Ticket": "T24",
+    "Event": null,
+    "Persona": "Architect",
+    "Branch": null,
+    "Steps": 1,
+    "Commits": [
+      "d2a3e4c"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.216717,
+    "Minutes": 10.69
+  },
+  {
+    "Unit": "U38",
+    "Kind": "event",
+    "Ticket": null,
+    "Event": "test-rewrite",
+    "Persona": "Framework fan",
+    "Branch": null,
+    "Steps": 1,
+    "Commits": [
+      "5bac3f4"
+    ],
+    "FixRounds": 0,
+    "Attempts": 1,
+    "Cost": 0.1012303,
+    "Minutes": 8.72
+  }
+]

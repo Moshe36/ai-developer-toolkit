@@ -1,0 +1,687 @@
+diff --git a/README.md b/README.md
+index c5c760f..2714dd0 100644
+--- a/README.md
++++ b/README.md
+@@ -39,6 +39,8 @@ Data is kept in an in-memory H2 database, so it is lost when the application sto
+ - Task comments (first part: adding): `POST /tasks/{id}/comments` with `{authorId, text}` stores a `Comment` (task, author member, text, creation time from the application's `Clock`, truncated to milliseconds) and answers 201 with a `CommentView`. The text must not be blank and at most 1,000 characters (`tasktracker.comments.max-text-length` in `application.yml`, bound by `CommentProperties`, default 1000); both fields are checked by the request annotations and again by `CommentValidator` (in `CommentFacade` and in `CommentServiceImpl`), always as 400 `VALIDATION_FAILED` on `authorId` or `text`. An unknown task or author gives 404 `NOT_FOUND` (`field` is `authorId` for the author). A `DONE` task accepts comments, because adding one never touches the task. Comments cannot be edited or deleted; there is no such route. Flow: `CommentController` -> `CommentFacade` -> `CommentCreateCommandMapper` -> `CommentCreateProcessor` (bean `commentCreateProcessor`, a `Processor<CommentCreateCommand, CommentView>`) -> `CommentService.add` (`CommentServiceImpl`, extends `AbstractBaseEntityServiceImpl`, maps through `CommentMapper`), which publishes a `CommentAddedEvent` logged by `CommentAddedLogger`. Listing (second part): `GET /tasks/{id}/comments` goes `CommentController` -> `CommentFacade` -> `CommentListQueryMapper` -> `CommentListProcessor` (bean `commentListProcessor`, a `Processor<CommentListQuery, List<CommentView>>`) -> `CommentService.list` (read-only; 404 `NOT_FOUND` for an unknown task, checked before reading), which reads `CommentRepository.findByTaskIdOrderByCreatedAtAscIdAsc` (oldest first, id as tie-break), maps through `CommentMapper` and publishes a `CommentsListedEvent` (debug-logged by `CommentsListedLogger`). A task without comments gives `[]`, and `DONE` tasks list normally. Further tests: `CommentListApiTest`, `CommentListProcessorTest`. Tests for adding: `CommentAddApiTest`, `CommentServiceImplTest`, `CommentValidatorTest`, `CommentCreateProcessorTest`.
+ - Comments also have a second, hexagonal path (V2) next to the one above, behind `tasktracker.features.comment-v2` in `application.yml` (default `false`, the original). `CommentController` now talks to the `CommentGateway` interface; the `@Primary` `SwitchingCommentGateway` picks bean `commentFacade` (`CommentFacade`, the flow described above) or `commentFacadeV2`. The V2 facade maps through `CommentRequestMapperV2` and sends the command or query to `CommentHandlerRegistry` (`AddCommentHandler` / `ListCommentsHandler`), which calls the inbound ports `AddCommentUseCase` / `ListCommentsUseCase` (`AddCommentService`, `ListCommentsService`). They run the `CommentRuleChain` (`CommentAuthorRequiredRule`, then `CommentTextRule`, limit from `tasktracker.comments.max-text-length`), build a `NewComment` with `NewCommentFactory` and use the outbound ports `CommentTaskPort`, `CommentAuthorPort`, `CommentStorePort` and `CommentEventPort` (adapters in `adapter.out`, the store maps through `CommentEntityMapper`). The same `CommentAddedEvent` / `CommentsListedEvent` are published and the same statuses, bodies and error envelope come out. Independently, the `Processor` beans have V2 versions (`commentCreateProcessorV2` / `commentListProcessorV2`) chosen by the same flag through `SwitchingCommentCreateProcessor` / `SwitchingCommentListProcessor`. `CommentAddApiV2Test` and `CommentListApiV2Test` repeat the API tests with the flag on.
+ 
++- Member handover: `POST /members/{id}/handover` (`{"toMemberId": 2}`) gives all TODO and IN_PROGRESS tasks of member `{id}` to another member and answers `{fromMemberId, toMemberId, movedCount, taskIds}`; DONE tasks stay, moved tasks keep everything but the assignee, and a member without open tasks gives `movedCount` 0. The two members must differ (400 `VALIDATION_FAILED` on `toMemberId`, `HandoverValidator`), an unknown source gives 404 on `id` and an unknown target 404 on `toMemberId`. The handover is all or nothing: the open tasks are loaded (`TaskRepository.findByAssigneeIdAndStatusIn`), `TaskRuleChain.checkHandover` runs `WipLimitRule.checkHandover` (a new default method on `TaskChangeRule`), which takes the member lock and refuses with 409 `WIP_LIMIT_REACHED` when the receiver's current in-progress count plus the incoming `IN_PROGRESS` tasks would exceed their `wipLimit`, and only then are the tasks reassigned. Flow: `MemberHandoverController` -> `MemberHandoverFacade` -> `HandoverCommandMapper` -> `MemberHandoverProcessor` (bean `memberHandoverProcessor`) -> `TaskService.handOver`, which publishes a `TasksHandedOverEvent` (logged by `TasksHandedOverLogger`) when tasks moved. Tests: `MemberHandoverApiTest`, `HandoverValidatorTest`, `MemberHandoverProcessorTest`, `WipLimitRuleTest`.
++
+ ## Build, test, run
+ 
+ Requires Java 21 and Maven.
+diff --git a/docs/api.md b/docs/api.md
+index 11a25ba..be272cd 100644
+--- a/docs/api.md
++++ b/docs/api.md
+@@ -93,6 +93,26 @@ Response `200 OK`: the updated member.
+ Errors:
+ - `400` `VALIDATION_FAILED` (`field` is `wipLimit`) missing, not a whole number, or outside 1 to 20.
+ - `404` `NOT_FOUND` member does not exist.
++### POST /members/{id}/handover
++
++Hand all open work (`TODO` and `IN_PROGRESS` tasks) of member `{id}` over to another member in one step. `DONE` tasks stay with `{id}`. Moved tasks keep status, title, description, priority and due date; only the assignee changes. The handover is all or nothing. `IN_PROGRESS` tasks count toward the receiving member's `wipLimit` together with the tasks they already have in progress; if that would exceed the limit nothing is moved. A member without open tasks gives `movedCount` 0.
++
++Request:
++```json
++{ "toMemberId": 2 }
++```
++
++Response `200 OK`:
++```json
++{ "fromMemberId": 1, "toMemberId": 2, "movedCount": 3, "taskIds": [4, 7, 9] }
++```
++
++Errors:
++- `400` `VALIDATION_FAILED` (`field` is `toMemberId`) missing, or the same member as `{id}`.
++- `400` `INVALID_PARAMETER` (`field` is `id`) if `id` is not a number.
++- `404` `NOT_FOUND` member `{id}` (`field` is `id`) or the receiving member (`field` is `toMemberId`) does not exist.
++- `409` `WIP_LIMIT_REACHED` the receiving member would exceed their `wipLimit`; no task is moved.
++
+ ## Tasks
+ 
+ ### POST /tasks
+diff --git a/src/main/java/com/example/tasktracker/common/Constants.java b/src/main/java/com/example/tasktracker/common/Constants.java
+index 83ec474..75b52dd 100644
+--- a/src/main/java/com/example/tasktracker/common/Constants.java
++++ b/src/main/java/com/example/tasktracker/common/Constants.java
+@@ -41,6 +41,7 @@ public interface Constants {
+         String AUTHOR_ID = "authorId";
+         String TEXT = "text";
+         String WIP_LIMIT = "wipLimit";
++        String TO_MEMBER_ID = "toMemberId";
+     }
+ 
+     interface BeanNames {
+@@ -79,6 +80,7 @@ public interface Constants {
+         String COMPLETED_TASKS_PROCESSOR = "completedTasksProcessor";
+         String COMPLETED_TASKS_PROCESSOR_V2 = "completedTasksProcessorV2";
+         String OVERDUE_BY_MEMBER_PROCESSOR = "overdueByMemberProcessor";
++        String MEMBER_HANDOVER_PROCESSOR = "memberHandoverProcessor";
+     }
+ 
+     interface Limits {
+@@ -109,6 +111,7 @@ public interface Constants {
+         String TASK_REOPEN = "/tasks/{id}/reopen";
+         String COMPLETED_TASKS_REPORT = "/reports/completed-tasks";
+         String OVERDUE_BY_MEMBER_REPORT = "/reports/overdue-by-member";
++        String MEMBER_HANDOVER = "/members/{id}/handover";
+     }
+ 
+     interface LogMessages {
+diff --git a/src/main/java/com/example/tasktracker/event/TasksHandedOverEvent.java b/src/main/java/com/example/tasktracker/event/TasksHandedOverEvent.java
+new file mode 100644
+index 0000000..1032a6f
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/event/TasksHandedOverEvent.java
+@@ -0,0 +1,6 @@
++package com.example.tasktracker.event;
++
++import java.util.List;
++
++public record TasksHandedOverEvent(Long fromMemberId, Long toMemberId, List<Long> taskIds) {
++}
+diff --git a/src/main/java/com/example/tasktracker/event/TasksHandedOverLogger.java b/src/main/java/com/example/tasktracker/event/TasksHandedOverLogger.java
+new file mode 100644
+index 0000000..6eb52ee
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/event/TasksHandedOverLogger.java
+@@ -0,0 +1,18 @@
++package com.example.tasktracker.event;
++
++import org.slf4j.Logger;
++import org.slf4j.LoggerFactory;
++import org.springframework.context.event.EventListener;
++import org.springframework.stereotype.Component;
++
++@Component
++public class TasksHandedOverLogger {
++
++    private static final Logger LOG = LoggerFactory.getLogger(TasksHandedOverLogger.class);
++
++    @EventListener
++    public void onHandedOver(TasksHandedOverEvent event) {
++        LOG.info("{} open tasks handed over from member {} to member {}", event.taskIds().size(),
++                event.fromMemberId(), event.toMemberId());
++    }
++}
+diff --git a/src/main/java/com/example/tasktracker/mapper/HandoverCommandMapper.java b/src/main/java/com/example/tasktracker/mapper/HandoverCommandMapper.java
+new file mode 100644
+index 0000000..1d1ef77
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/mapper/HandoverCommandMapper.java
+@@ -0,0 +1,14 @@
++package com.example.tasktracker.mapper;
++
++import org.springframework.stereotype.Component;
++
++import com.example.tasktracker.service.HandoverCommand;
++import com.example.tasktracker.web.dto.HandoverRequest;
++
++@Component
++public class HandoverCommandMapper {
++
++    public HandoverCommand toCommand(Long fromMemberId, HandoverRequest request) {
++        return new HandoverCommand(fromMemberId, request.toMemberId());
++    }
++}
+diff --git a/src/main/java/com/example/tasktracker/processing/MemberHandoverProcessor.java b/src/main/java/com/example/tasktracker/processing/MemberHandoverProcessor.java
+new file mode 100644
+index 0000000..681c973
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/processing/MemberHandoverProcessor.java
+@@ -0,0 +1,23 @@
++package com.example.tasktracker.processing;
++
++import org.springframework.stereotype.Component;
++
++import com.example.tasktracker.common.Constants;
++import com.example.tasktracker.service.HandoverCommand;
++import com.example.tasktracker.service.TaskService;
++import com.example.tasktracker.web.dto.HandoverView;
++
++@Component(Constants.BeanNames.MEMBER_HANDOVER_PROCESSOR)
++public class MemberHandoverProcessor implements Processor<HandoverCommand, HandoverView> {
++
++    private final TaskService taskService;
++
++    public MemberHandoverProcessor(TaskService taskService) {
++        this.taskService = taskService;
++    }
++
++    @Override
++    public HandoverView process(HandoverCommand command) {
++        return taskService.handOver(command.fromMemberId(), command.toMemberId());
++    }
++}
+diff --git a/src/main/java/com/example/tasktracker/repository/TaskRepository.java b/src/main/java/com/example/tasktracker/repository/TaskRepository.java
+index d67a0dd..58b5b45 100644
+--- a/src/main/java/com/example/tasktracker/repository/TaskRepository.java
++++ b/src/main/java/com/example/tasktracker/repository/TaskRepository.java
+@@ -1,6 +1,7 @@
+ package com.example.tasktracker.repository;
+ 
+ import java.time.Instant;
++import java.util.Collection;
+ import java.util.List;
+ 
+ import org.springframework.data.domain.Sort;
+@@ -31,6 +32,8 @@ public interface TaskRepository extends JpaRepository<Task, Long> {
+     List<Task> findByStatusAndAssigneeIdAndCompletedAtGreaterThanEqualAndCompletedAtLessThan(TaskStatus status,
+             Long assigneeId, Instant from, Instant to);
+ 
++    List<Task> findByAssigneeIdAndStatusIn(Long assigneeId, Collection<TaskStatus> statuses, Sort sort);
++
+     List<Task> findByDueDateIsNotNull();
+ 
+     long countByAssigneeIdAndStatus(Long assigneeId, TaskStatus status);
+diff --git a/src/main/java/com/example/tasktracker/rules/TaskChangeRule.java b/src/main/java/com/example/tasktracker/rules/TaskChangeRule.java
+index 5f7b65e..c5145a5 100644
+--- a/src/main/java/com/example/tasktracker/rules/TaskChangeRule.java
++++ b/src/main/java/com/example/tasktracker/rules/TaskChangeRule.java
+@@ -1,5 +1,7 @@
+ package com.example.tasktracker.rules;
+ 
++import java.util.List;
++
+ import com.example.tasktracker.domain.Member;
+ import com.example.tasktracker.domain.Task;
+ import com.example.tasktracker.domain.TaskStatus;
+@@ -14,6 +16,10 @@ public interface TaskChangeRule {
+         // rules that do not depend on who receives the task keep this default
+     }
+ 
++    default void checkHandover(Member recipient, List<Task> tasks) {
++        // rules that do not depend on who receives a batch of tasks keep this default
++    }
++
+     default void checkUnassignment(Task task) {
+         // rules that do not restrict unassigning keep this default
+     }
+diff --git a/src/main/java/com/example/tasktracker/rules/TaskRuleChain.java b/src/main/java/com/example/tasktracker/rules/TaskRuleChain.java
+index f07d254..a528415 100644
+--- a/src/main/java/com/example/tasktracker/rules/TaskRuleChain.java
++++ b/src/main/java/com/example/tasktracker/rules/TaskRuleChain.java
+@@ -29,6 +29,10 @@ public class TaskRuleChain {
+         rules.forEach(rule -> rule.checkReassignment(task, newAssignee));
+     }
+ 
++    public void checkHandover(Member recipient, List<Task> tasks) {
++        rules.forEach(rule -> rule.checkHandover(recipient, tasks));
++    }
++
+     public void checkUnassignment(Task task) {
+         rules.forEach(rule -> rule.checkUnassignment(task));
+     }
+diff --git a/src/main/java/com/example/tasktracker/service/HandoverCommand.java b/src/main/java/com/example/tasktracker/service/HandoverCommand.java
+new file mode 100644
+index 0000000..72da9d6
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/service/HandoverCommand.java
+@@ -0,0 +1,4 @@
++package com.example.tasktracker.service;
++
++public record HandoverCommand(Long fromMemberId, Long toMemberId) {
++}
+diff --git a/src/main/java/com/example/tasktracker/service/HandoverValidator.java b/src/main/java/com/example/tasktracker/service/HandoverValidator.java
+new file mode 100644
+index 0000000..798ff30
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/service/HandoverValidator.java
+@@ -0,0 +1,21 @@
++package com.example.tasktracker.service;
++
++import com.example.tasktracker.common.Constants;
++import com.example.tasktracker.exception.ValidationFailedException;
++
++public final class HandoverValidator {
++
++    private HandoverValidator() {
++    }
++
++    public static void validate(Long fromMemberId, Long toMemberId) {
++        if (toMemberId == null) {
++            throw new ValidationFailedException("Field 'toMemberId' must not be null.",
++                    Constants.Fields.TO_MEMBER_ID);
++        }
++        if (toMemberId.equals(fromMemberId)) {
++            throw new ValidationFailedException("Field 'toMemberId' must be a different member.",
++                    Constants.Fields.TO_MEMBER_ID);
++        }
++    }
++}
+diff --git a/src/main/java/com/example/tasktracker/service/TaskService.java b/src/main/java/com/example/tasktracker/service/TaskService.java
+index 0441892..f918d9e 100644
+--- a/src/main/java/com/example/tasktracker/service/TaskService.java
++++ b/src/main/java/com/example/tasktracker/service/TaskService.java
+@@ -4,6 +4,7 @@ import java.util.List;
+ 
+ import com.example.tasktracker.domain.TaskPriority;
+ import com.example.tasktracker.domain.TaskStatus;
++import com.example.tasktracker.web.dto.HandoverView;
+ import com.example.tasktracker.web.dto.TaskView;
+ 
+ public interface TaskService {
+@@ -41,4 +42,6 @@ public interface TaskService {
+     TaskView assign(Long id, Long memberId);
+ 
+     TaskView unassign(Long id);
++
++    HandoverView handOver(Long fromMemberId, Long toMemberId);
+ }
+diff --git a/src/main/java/com/example/tasktracker/service/TaskServiceImpl.java b/src/main/java/com/example/tasktracker/service/TaskServiceImpl.java
+index 7fc54a9..f1665ee 100644
+--- a/src/main/java/com/example/tasktracker/service/TaskServiceImpl.java
++++ b/src/main/java/com/example/tasktracker/service/TaskServiceImpl.java
+@@ -31,6 +31,7 @@ import com.example.tasktracker.event.TaskEventPublishingHelper;
+ import com.example.tasktracker.event.TaskStatusChangedEvent;
+ import com.example.tasktracker.event.TaskTitleChangedEvent;
+ import com.example.tasktracker.event.TaskUnassignedEvent;
++import com.example.tasktracker.event.TasksHandedOverEvent;
+ import com.example.tasktracker.mapper.TaskMapper;
+ import com.example.tasktracker.priority.ConfiguredTaskPriorityPolicy;
+ import com.example.tasktracker.priority.TaskPriorityPolicy;
+@@ -43,6 +44,7 @@ import com.example.tasktracker.rules.TaskRuleChain;
+ import com.example.tasktracker.search.CaseInsensitiveTaskTextMatcher;
+ import com.example.tasktracker.search.TaskTextMatcher;
+ import com.example.tasktracker.sorting.TaskSorter;
++import com.example.tasktracker.web.dto.HandoverView;
+ import com.example.tasktracker.web.dto.TaskView;
+ 
+ @Service
+@@ -297,6 +299,24 @@ public class TaskServiceImpl extends AbstractBaseEntityServiceImpl<Task, Long> i
+         return taskMapper.toView(saved);
+     }
+ 
++    @Override
++    public HandoverView handOver(Long fromMemberId, Long toMemberId) {
++        HandoverValidator.validate(fromMemberId, toMemberId);
++        memberService.requireMember(fromMemberId, Constants.Fields.ID);
++        Member recipient = memberService.requireMember(toMemberId, Constants.Fields.TO_MEMBER_ID);
++        List<Task> open = taskRepository.findByAssigneeIdAndStatusIn(fromMemberId,
++                List.of(TaskStatus.TODO, TaskStatus.IN_PROGRESS), Sort.by("id"));
++        if (open.isEmpty()) {
++            return new HandoverView(fromMemberId, toMemberId, 0, List.of());
++        }
++        ruleChain.checkHandover(recipient, open);
++        open.forEach(task -> task.setAssignee(recipient));
++        taskRepository.saveAllAndFlush(open);
++        List<Long> taskIds = open.stream().map(Task::getId).toList();
++        events.publishEvent(new TasksHandedOverEvent(fromMemberId, toMemberId, taskIds));
++        return new HandoverView(fromMemberId, toMemberId, taskIds.size(), taskIds);
++    }
++
+     @Override
+     public TaskView unassign(Long id) {
+         Task task = findOrThrow(id, null);
+diff --git a/src/main/java/com/example/tasktracker/web/MemberHandoverController.java b/src/main/java/com/example/tasktracker/web/MemberHandoverController.java
+new file mode 100644
+index 0000000..c7cf57a
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/web/MemberHandoverController.java
+@@ -0,0 +1,27 @@
++package com.example.tasktracker.web;
++
++import org.springframework.web.bind.annotation.PathVariable;
++import org.springframework.web.bind.annotation.PostMapping;
++import org.springframework.web.bind.annotation.RequestBody;
++import org.springframework.web.bind.annotation.RestController;
++
++import com.example.tasktracker.common.Constants;
++import com.example.tasktracker.web.dto.HandoverRequest;
++import com.example.tasktracker.web.dto.HandoverView;
++
++import jakarta.validation.Valid;
++
++@RestController
++public class MemberHandoverController {
++
++    private final MemberHandoverFacade memberHandoverFacade;
++
++    public MemberHandoverController(MemberHandoverFacade memberHandoverFacade) {
++        this.memberHandoverFacade = memberHandoverFacade;
++    }
++
++    @PostMapping(Constants.Routes.MEMBER_HANDOVER)
++    public HandoverView handOver(@PathVariable Long id, @Valid @RequestBody HandoverRequest request) {
++        return memberHandoverFacade.handOver(id, request);
++    }
++}
+diff --git a/src/main/java/com/example/tasktracker/web/MemberHandoverFacade.java b/src/main/java/com/example/tasktracker/web/MemberHandoverFacade.java
+new file mode 100644
+index 0000000..ce93641
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/web/MemberHandoverFacade.java
+@@ -0,0 +1,26 @@
++package com.example.tasktracker.web;
++
++import org.springframework.stereotype.Component;
++
++import com.example.tasktracker.mapper.HandoverCommandMapper;
++import com.example.tasktracker.processing.Processor;
++import com.example.tasktracker.service.HandoverCommand;
++import com.example.tasktracker.web.dto.HandoverRequest;
++import com.example.tasktracker.web.dto.HandoverView;
++
++@Component
++public class MemberHandoverFacade {
++
++    private final Processor<HandoverCommand, HandoverView> memberHandoverProcessor;
++    private final HandoverCommandMapper handoverCommandMapper;
++
++    public MemberHandoverFacade(Processor<HandoverCommand, HandoverView> memberHandoverProcessor,
++            HandoverCommandMapper handoverCommandMapper) {
++        this.memberHandoverProcessor = memberHandoverProcessor;
++        this.handoverCommandMapper = handoverCommandMapper;
++    }
++
++    public HandoverView handOver(Long fromMemberId, HandoverRequest request) {
++        return memberHandoverProcessor.process(handoverCommandMapper.toCommand(fromMemberId, request));
++    }
++}
+diff --git a/src/main/java/com/example/tasktracker/web/dto/HandoverRequest.java b/src/main/java/com/example/tasktracker/web/dto/HandoverRequest.java
+new file mode 100644
+index 0000000..61f9e77
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/web/dto/HandoverRequest.java
+@@ -0,0 +1,6 @@
++package com.example.tasktracker.web.dto;
++
++import jakarta.validation.constraints.NotNull;
++
++public record HandoverRequest(@NotNull(message = "must not be null") Long toMemberId) {
++}
+diff --git a/src/main/java/com/example/tasktracker/web/dto/HandoverView.java b/src/main/java/com/example/tasktracker/web/dto/HandoverView.java
+new file mode 100644
+index 0000000..9112dc4
+--- /dev/null
++++ b/src/main/java/com/example/tasktracker/web/dto/HandoverView.java
+@@ -0,0 +1,6 @@
++package com.example.tasktracker.web.dto;
++
++import java.util.List;
++
++public record HandoverView(Long fromMemberId, Long toMemberId, int movedCount, List<Long> taskIds) {
++}
+diff --git a/src/main/java/com/example/tasktracker/wip/WipLimitRule.java b/src/main/java/com/example/tasktracker/wip/WipLimitRule.java
+index 2c8bfdc..5362fe2 100644
+--- a/src/main/java/com/example/tasktracker/wip/WipLimitRule.java
++++ b/src/main/java/com/example/tasktracker/wip/WipLimitRule.java
+@@ -1,5 +1,7 @@
+ package com.example.tasktracker.wip;
+ 
++import java.util.List;
++
+ import org.springframework.core.Ordered;
+ import org.springframework.core.annotation.Order;
+ import org.springframework.stereotype.Component;
+@@ -49,6 +51,19 @@ public class WipLimitRule implements TaskChangeRule {
+         requireCapacity(newAssignee.getId());
+     }
+ 
++    @Override
++    public void checkHandover(Member recipient, List<Task> tasks) {
++        long incoming = tasks.stream().filter(task -> task.getStatus() == TaskStatus.IN_PROGRESS).count();
++        if (incoming == 0) {
++            return;
++        }
++        capacityLock.acquire(recipient.getId());
++        int limit = limits.limitOf(recipient.getId());
++        if (counter.countInProgress(recipient.getId()) + incoming > limit) {
++            throw new WipLimitReachedException(recipient.getId(), limit);
++        }
++    }
++
+     private void requireCapacity(Long memberId) {
+         capacityLock.acquire(memberId);
+         int limit = limits.limitOf(memberId);
+diff --git a/src/test/java/com/example/tasktracker/api/MemberHandoverApiTest.java b/src/test/java/com/example/tasktracker/api/MemberHandoverApiTest.java
+new file mode 100644
+index 0000000..409404f
+--- /dev/null
++++ b/src/test/java/com/example/tasktracker/api/MemberHandoverApiTest.java
+@@ -0,0 +1,134 @@
++package com.example.tasktracker.api;
++
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
++import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
++
++import org.hamcrest.Matchers;
++import org.junit.jupiter.api.Test;
++
++class MemberHandoverApiTest extends AbstractApiTest {
++
++    private long assigned(String title, long memberId, String status) throws Exception {
++        long id = createTask(title);
++        putJson("/tasks/" + id + "/assignee", "{\"memberId\":" + memberId + "}").andExpect(status().isOk());
++        if (!status.equals("TODO")) {
++            putJson("/tasks/" + id + "/status", "{\"status\":\"" + status + "\"}").andExpect(status().isOk());
++        }
++        return id;
++    }
++
++    private String handover(long from, long to) {
++        return "/members/" + from + "/handover";
++    }
++
++    @Test
++    void movesOpenTasksAndKeepsDoneOnes() throws Exception {
++        long ada = createMember("Ada", "ada@example.com");
++        long bob = createMember("Bob", "bob@example.com");
++        long todo = assigned("Todo", ada, "TODO");
++        long running = assigned("Running", ada, "IN_PROGRESS");
++        long done = assigned("Done", ada, "DONE");
++        putJson("/tasks/" + todo + "/priority", "{\"priority\":\"HIGH\"}").andExpect(status().isOk());
++        putJson("/tasks/" + todo + "/description", "{\"description\":\"details\"}").andExpect(status().isOk());
++        putJson("/tasks/" + todo + "/due-date", "{\"dueDate\":\"2026-12-31T17:00:00Z\"}").andExpect(status().isOk());
++
++        postJson(handover(ada, bob), "{\"toMemberId\":" + bob + "}").andExpect(status().isOk())
++                .andExpect(jsonPath("$.fromMemberId").value(ada))
++                .andExpect(jsonPath("$.toMemberId").value(bob))
++                .andExpect(jsonPath("$.movedCount").value(2))
++                .andExpect(jsonPath("$.taskIds[0]").value(todo))
++                .andExpect(jsonPath("$.taskIds[1]").value(running))
++                .andExpect(jsonPath("$.taskIds.length()").value(2));
++
++        getJson("/tasks/" + todo).andExpect(jsonPath("$.assignee.id").value(bob))
++                .andExpect(jsonPath("$.status").value("TODO"))
++                .andExpect(jsonPath("$.title").value("Todo"))
++                .andExpect(jsonPath("$.description").value("details"))
++                .andExpect(jsonPath("$.priority").value("HIGH"))
++                .andExpect(jsonPath("$.dueDate").value("2026-12-31T17:00:00Z"));
++        getJson("/tasks/" + running).andExpect(jsonPath("$.assignee.id").value(bob))
++                .andExpect(jsonPath("$.status").value("IN_PROGRESS"));
++        getJson("/tasks/" + done).andExpect(jsonPath("$.assignee.id").value(ada))
++                .andExpect(jsonPath("$.status").value("DONE"));
++    }
++
++    @Test
++    void memberWithoutOpenTasksReportsZero() throws Exception {
++        long ada = createMember("Ada", "ada@example.com");
++        long bob = createMember("Bob", "bob@example.com");
++        assigned("Done", ada, "DONE");
++        postJson(handover(ada, bob), "{\"toMemberId\":" + bob + "}").andExpect(status().isOk())
++                .andExpect(jsonPath("$.movedCount").value(0))
++                .andExpect(jsonPath("$.taskIds").isEmpty());
++    }
++
++    @Test
++    void inProgressTasksCountTowardsTheRecipientsLimitAndNothingMoves() throws Exception {
++        long ada = createMember("Ada", "ada@example.com");
++        long bob = createMember("Bob", "bob@example.com");
++        putJson("/members/" + bob + "/wip-limit", "{\"wipLimit\":2}").andExpect(status().isOk());
++        assigned("Bobs", bob, "IN_PROGRESS");
++        long todo = assigned("A todo", ada, "TODO");
++        long first = assigned("A1", ada, "IN_PROGRESS");
++        long second = assigned("A2", ada, "IN_PROGRESS");
++
++        postJson(handover(ada, bob), "{\"toMemberId\":" + bob + "}").andExpect(status().isConflict())
++                .andExpect(error("WIP_LIMIT_REACHED", null));
++
++        for (long id : new long[] { todo, first, second }) {
++            getJson("/tasks/" + id).andExpect(jsonPath("$.assignee.id").value(ada));
++        }
++    }
++
++    @Test
++    void handoverUpToTheLimitIsAccepted() throws Exception {
++        long ada = createMember("Ada", "ada@example.com");
++        long bob = createMember("Bob", "bob@example.com");
++        putJson("/members/" + bob + "/wip-limit", "{\"wipLimit\":2}").andExpect(status().isOk());
++        assigned("Bobs", bob, "IN_PROGRESS");
++        assigned("A1", ada, "IN_PROGRESS");
++        postJson(handover(ada, bob), "{\"toMemberId\":" + bob + "}").andExpect(status().isOk())
++                .andExpect(jsonPath("$.movedCount").value(1));
++    }
++
++    @Test
++    void todoTasksAreNotLimitedByTheCap() throws Exception {
++        long ada = createMember("Ada", "ada@example.com");
++        long bob = createMember("Bob", "bob@example.com");
++        putJson("/members/" + bob + "/wip-limit", "{\"wipLimit\":1}").andExpect(status().isOk());
++        assigned("Bobs", bob, "IN_PROGRESS");
++        assigned("T1", ada, "TODO");
++        assigned("T2", ada, "TODO");
++        postJson(handover(ada, bob), "{\"toMemberId\":" + bob + "}").andExpect(status().isOk())
++                .andExpect(jsonPath("$.movedCount").value(2));
++    }
++
++    @Test
++    void sameMemberIsRejected() throws Exception {
++        long ada = createMember("Ada", "ada@example.com");
++        postJson(handover(ada, ada), "{\"toMemberId\":" + ada + "}").andExpect(status().isBadRequest())
++                .andExpect(error("VALIDATION_FAILED", "toMemberId"));
++    }
++
++    @Test
++    void missingToMemberIdIsRejected() throws Exception {
++        long ada = createMember("Ada", "ada@example.com");
++        postJson(handover(ada, 0), "{}").andExpect(status().isBadRequest())
++                .andExpect(error("VALIDATION_FAILED", "toMemberId"));
++    }
++
++    @Test
++    void unknownMembersGive404() throws Exception {
++        long ada = createMember("Ada", "ada@example.com");
++        postJson("/members/" + ada + "/handover", "{\"toMemberId\":9999}").andExpect(status().isNotFound())
++                .andExpect(error("NOT_FOUND", "toMemberId"));
++        postJson("/members/9999/handover", "{\"toMemberId\":" + ada + "}").andExpect(status().isNotFound())
++                .andExpect(error("NOT_FOUND", "id"));
++    }
++
++    @Test
++    void nonNumericIdIsInvalidParameter() throws Exception {
++        postJson("/members/abc/handover", "{\"toMemberId\":1}").andExpect(status().isBadRequest())
++                .andExpect(jsonPath("$.code").value(Matchers.is("INVALID_PARAMETER")));
++    }
++}
+diff --git a/src/test/java/com/example/tasktracker/processing/MemberHandoverProcessorTest.java b/src/test/java/com/example/tasktracker/processing/MemberHandoverProcessorTest.java
+new file mode 100644
+index 0000000..16a4feb
+--- /dev/null
++++ b/src/test/java/com/example/tasktracker/processing/MemberHandoverProcessorTest.java
+@@ -0,0 +1,24 @@
++package com.example.tasktracker.processing;
++
++import static org.junit.jupiter.api.Assertions.assertSame;
++import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.when;
++
++import java.util.List;
++
++import org.junit.jupiter.api.Test;
++
++import com.example.tasktracker.service.HandoverCommand;
++import com.example.tasktracker.service.TaskService;
++import com.example.tasktracker.web.dto.HandoverView;
++
++class MemberHandoverProcessorTest {
++
++    @Test
++    void delegatesToTheTaskService() {
++        TaskService service = mock(TaskService.class);
++        HandoverView view = new HandoverView(1L, 2L, 1, List.of(5L));
++        when(service.handOver(1L, 2L)).thenReturn(view);
++        assertSame(view, new MemberHandoverProcessor(service).process(new HandoverCommand(1L, 2L)));
++    }
++}
+diff --git a/src/test/java/com/example/tasktracker/service/HandoverValidatorTest.java b/src/test/java/com/example/tasktracker/service/HandoverValidatorTest.java
+new file mode 100644
+index 0000000..4142f69
+--- /dev/null
++++ b/src/test/java/com/example/tasktracker/service/HandoverValidatorTest.java
+@@ -0,0 +1,31 @@
++package com.example.tasktracker.service;
++
++import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertThrows;
++
++import org.junit.jupiter.api.Test;
++
++import com.example.tasktracker.exception.ValidationFailedException;
++
++class HandoverValidatorTest {
++
++    @Test
++    void acceptsDifferentMembers() {
++        assertDoesNotThrow(() -> HandoverValidator.validate(1L, 2L));
++    }
++
++    @Test
++    void rejectsMissingTarget() {
++        ValidationFailedException e = assertThrows(ValidationFailedException.class,
++                () -> HandoverValidator.validate(1L, null));
++        assertEquals("toMemberId", e.getField());
++    }
++
++    @Test
++    void rejectsSameMember() {
++        ValidationFailedException e = assertThrows(ValidationFailedException.class,
++                () -> HandoverValidator.validate(1L, 1L));
++        assertEquals("toMemberId", e.getField());
++    }
++}
+diff --git a/src/test/java/com/example/tasktracker/wip/WipLimitRuleTest.java b/src/test/java/com/example/tasktracker/wip/WipLimitRuleTest.java
+index 27ee6ba..d44f9a0 100644
+--- a/src/test/java/com/example/tasktracker/wip/WipLimitRuleTest.java
++++ b/src/test/java/com/example/tasktracker/wip/WipLimitRuleTest.java
+@@ -115,5 +115,34 @@ class WipLimitRuleTest {
+         when(limits.limitOf(8L)).thenReturn(20);
+         when(counter.countInProgress(8L)).thenReturn(19L);
+         assertDoesNotThrow(() -> rule.checkReassignment(task(TaskStatus.IN_PROGRESS, 7L), member(8L)));
+-    }
+-}
+\ No newline at end of file
++    }
++
++    @Test
++    void handoverRefusesWhenIncomingInProgressTasksExceedTheLimit() {
++        when(counter.countInProgress(7L)).thenReturn(3L);
++        Member recipient = new Member();
++        recipient.setId(7L);
++        java.util.List<Task> tasks = java.util.List.of(task(TaskStatus.IN_PROGRESS, 1L),
++                task(TaskStatus.IN_PROGRESS, 1L), task(TaskStatus.IN_PROGRESS, 1L), task(TaskStatus.TODO, 1L));
++        assertThrows(WipLimitReachedException.class, () -> rule.checkHandover(recipient, tasks));
++        verify(lock).acquire(7L);
++    }
++
++    @Test
++    void handoverAllowsFillingTheLimitExactly() {
++        when(counter.countInProgress(7L)).thenReturn(3L);
++        Member recipient = new Member();
++        recipient.setId(7L);
++        java.util.List<Task> tasks = java.util.List.of(task(TaskStatus.IN_PROGRESS, 1L),
++                task(TaskStatus.IN_PROGRESS, 1L));
++        assertDoesNotThrow(() -> rule.checkHandover(recipient, tasks));
++    }
++
++    @Test
++    void handoverOfTodoTasksOnlyNeverTouchesTheCap() {
++        Member recipient = new Member();
++        recipient.setId(7L);
++        assertDoesNotThrow(() -> rule.checkHandover(recipient, java.util.List.of(task(TaskStatus.TODO, 1L))));
++        verify(lock, never()).acquire(anyLong());
++    }}
++

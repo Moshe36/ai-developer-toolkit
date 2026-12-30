@@ -1,0 +1,20 @@
+{
+  "MainFiles": 354,
+  "MainLines": 8349.0,
+  "Interfaces": 55,
+  "SingleImplInterfaces": 30,
+  "AbstractClasses": 5,
+  "EventListeners": 25,
+  "Aspects": 5,
+  "CustomAnnotations": 4,
+  "ControllerAdvices": 1,
+  "ConfigProperties": 6,
+  "Mappers": 25,
+  "Packages": 22,
+  "TestMethods": 491,
+  "TestsPass": true,
+  "CpdBlocks": 0,
+  "PmdViolations": 134,
+  "Commits": 100,
+  "Merges": 18
+}

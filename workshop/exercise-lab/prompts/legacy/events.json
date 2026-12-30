@@ -1,0 +1,11 @@
+{
+  "hotfix": "Production incident in the area named below: fix it fast. Touch only that part of the application.",
+  "framework-adoption": "The team has adopted a new library or Spring feature (for example MapStruct, Lombok, Spring events, @ConfigurationProperties or Spring AOP). Convert part of the code in the area named below to it, not all of it.",
+  "architecture-mandate": "A new tech lead has mandated a style (for example hexagonal ports and adapters, CQRS, a service layer per aggregate or a generic pipeline). Apply it to that area only.",
+  "v2-migration-start": "Start moving a concept in the area named below to a V2 design behind a configuration flag. Keep both the old and the new path live.",
+  "migration-half-rollback": "An incident forced part of an earlier migration in the area named below to be rolled back. Roll back that part and leave the rest as it is.",
+  "package-reorganisation": "Move part of the code in the area named below to a new package scheme (by layer to by feature, or the reverse). Leave the rest where it is.",
+  "shared-utilities-drive": "Pull common logic from the area named below into *Utils and *Helper classes, base classes and constants classes.",
+  "test-rewrite": "Rewrite some of the tests in the area named below in a new style (for example Mockito unit tests or a base test class). Leave the other tests alone."
+}
+
