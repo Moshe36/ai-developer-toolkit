@@ -16,6 +16,7 @@ Team conventions for Java 21+ / Spring Boot 3-4 backends. Repository-local instr
 ## House rules (always apply)
 
 - **Layout:** package by feature, `feature/<capability>/{controller,service,repository,client,model,dto,mapper,operation,config,exception}`; create only packages with a responsibility. `infrastructure/` never imports `feature/`. Details: [project structure](resources/project-structure.md).
+- **Layers:** a controller injects only its own feature's service, its DTO mapper and the authentication service (caller identity) - never a repository, client, store or another feature's service. A service reaches another feature only through that feature's service, never its repository, client, store or wire DTOs. In review, check every injected field and cross-feature import; a breach is `major`.
 - **Naming:** enums `E*`, interfaces with implementations `I*`, GraphQL output `*Gql`, GraphQL input `*InputDto`, outbound wire `*Request` / inbound wire `*Response`, operation enum `E<Feature>Operation`, exceptions `<Condition>Exception`. Full table: [naming](resources/project-structure.md#naming).
 - **Types:** DTOs, domain values and config are records. Records are shallowly immutable: copy collection components with `List.copyOf` in the compact constructor.
 - **Lombok:** only `@RequiredArgsConstructor` + `@Slf4j` on beans and `@Builder` / `@With` / `@NonNull` on records. Hand-write the constructor when a parameter needs `@Qualifier`. Never `@Data`, field injection, or `@Value` (Lombok) on new types.

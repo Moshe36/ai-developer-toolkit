@@ -29,7 +29,7 @@ src/main/java/<base-package>/
 - Layer packages: `controller`, `service`, `repository`, `client`, `dto`, `model`, `mapper`, `exception`, `handler`, `config`. Responsibility packages when needed: `operation`, `stream`, `scheduler`, `discovery`, `store`, `filter`. One name per concept across features.
 - Create only packages with a real responsibility; a two-class feature has no empty `mapper`.
 - Domain records and their enums live in `model`; wire/transport records in `dto`. No `model/dto`.
-- Cross-feature access goes through the other feature's service, never its repository or wire DTOs. No interface per class just to imitate layers.
+- Cross-feature access goes through the other feature's service, never its repository, client, store or wire DTOs. No interface per class just to imitate layers.
 
 ## Naming
 

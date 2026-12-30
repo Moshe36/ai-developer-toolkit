@@ -54,7 +54,7 @@ Return NONE if nothing is wrong. Do not report style the repo itself does not fo
 ```
 
 - **Scope + logic reviewer** (mid-tier): both briefs pasted in full. First returns one row per AC and edge case: `id | met / not met / unclear | code quote`. Then findings: domain and behaviour bugs.
-- **Conventions reviewer** (cheap): `backend-dev-guidelines` SKILL.md plus only the resources the changed files touch (tests → testing.md, GraphQL → graphql.md, ...). House rules always apply.
+- **Conventions reviewer** (cheap): `backend-dev-guidelines` SKILL.md plus only the resources the changed files touch (tests → testing.md, GraphQL → graphql.md, ...). House rules always apply. For every changed controller and service, list its injected fields and cross-feature imports and check each against the **Layers** rule.
 
 ## 4. Verify (main agent)
 
