@@ -78,7 +78,8 @@ One thread per finding, anchored at file:line. Write like a teammate on chat:
 - 1-2 sentences: what's wrong, why it matters, the fix or a question.
 - Plain text. No headers, bold, bullets, emoji, praise, "Consider...", or restating the code.
 - `nit:` prefix for minor points. Blockers say so plainly ("This will break X").
-- Cite an AC or doc only when the author may not know the rule: `(AC5)`, `(see how-bnet-works core/presets.md)`.
+- Never cite review labels (`AC1`, `E2`, finding numbers): they mean nothing to the author. Say the requirement in plain words: `The task asks for X, but ...`.
+- Cite a doc only when the author may not know the rule: `(see how-bnet-works core/presets.md)`.
 
 Good: `This catches the exception and returns null, so the caller NPEs later. Can we throw a DomainException with a code instead?`
 Good: `nit: E prefix for enums - PresetKind -> EPresetKind.`

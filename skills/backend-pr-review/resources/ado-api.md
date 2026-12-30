@@ -69,4 +69,12 @@ Post-Thread @{
 
 General comment: same call without `threadContext`.
 
+Edit a posted comment (the first comment of a thread has id 1):
+
+```powershell
+$bytes = [Text.Encoding]::UTF8.GetBytes((@{ content = '<comment>' } | ConvertTo-Json))
+Invoke-RestMethod "$pr/threads/<threadId>/comments/1?$v" -Method Patch -UseDefaultCredentials `
+  -ContentType 'application/json; charset=utf-8' -Body $bytes
+```
+
 The response's `id` is the thread id; report it to the user.
