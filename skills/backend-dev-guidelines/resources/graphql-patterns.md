@@ -12,7 +12,6 @@ Schema-first Spring for GraphQL. `OrderService`, `OrderMapper`, `OrderGql`, `Ord
 - [Pagination and batching](#pagination-and-batching)
 - [Authorization and transport security](#authorization-and-transport-security)
 - [Errors and verification](#errors-and-verification)
-- [References](#references)
 - [Reactive](#reactive)
 
 ## Discover before implementing
