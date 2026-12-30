@@ -1,260 +1,192 @@
 # Validation, State, and Caching
 
-Validate at trust boundaries, enforce domain invariants at the owning layer, and classify state before choosing an eviction policy. A repository, session registry, observation stream, and disposable cache are not interchangeable.
+Validate at trust boundaries, enforce invariants in the owning layer, and classify state before choosing any eviction policy. A repository, session registry, observation stream and disposable cache are not interchangeable.
 
 ## Table of Contents
 
 - [Inspect before choosing annotations or a cache](#inspect-before-choosing-annotations-or-a-cache)
 - [Constraint types and nullability](#constraint-types-and-nullability)
+- [Shared composed constraints](#shared-composed-constraints)
 - [Boundary and method validation](#boundary-and-method-validation)
 - [Cross-field rules](#cross-field-rules)
+- [Validation errors and tests](#validation-errors-and-tests)
 - [Validation is not authorization](#validation-is-not-authorization)
 - [Classify state before eviction](#classify-state-before-eviction)
-- [Optional bounded Caffeine configuration](#optional-bounded-caffeine-configuration)
-- [Cache keys, proxies, and result rules](#cache-keys-proxies-and-result-rules)
-- [Immutable values and ownership](#immutable-values-and-ownership)
+- [Spring cache abstraction](#spring-cache-abstraction)
 - [Invalidation and consistency](#invalidation-and-consistency)
-- [Verification checklist](#verification-checklist)
+- [Reactive](#reactive)
 
 ## Inspect before choosing annotations or a cache
 
-Read the build, installed validation provider, Spring/Boot versions, controller style, repository implementation, and runtime state owners. Trace all callers of a changed boundary, including scheduled/internal callers and subscription handlers. Inspect current cache managers and dependencies; do not add Caffeine just because a Java service has maps.
-
-Use `jakarta.validation` for Boot 3/4, but check exact integration behavior in the target Spring MVC/GraphQL versions. JDBC/SQLite dependencies alone do not establish durable storage. An observation/session store is not automatically a TTL cache or part of a database transaction.
+Read the build (`spring-boot-starter-validation`, cache dependencies), the existing shared constraints package, exception resolvers/advice, and who owns runtime state. Trace every caller of a changed boundary, including scheduled jobs and event handlers. Do not add Caffeine because a service has a map.
 
 ## Constraint types and nullability
 
-| Value | Appropriate constraint | Important limit |
+| Value | Constraint | Limit |
 |---|---|---|
-| Required text | `@NotBlank`, optionally `@Size` | Already rejects null; adding `@NotNull` is redundant |
-| Required enum/object | `@NotNull` | `@NotBlank` is for character sequences, not enums |
-| Number/range | `@Min`, `@Max`, `@Positive`, `@PositiveOrZero` | Nullable wrappers still need `@NotNull` if required |
-| Optional email/code | `@Email`, `@Pattern` | Null is generally valid; required text needs `@NotBlank` too |
-| Collection | `@NotEmpty` or `@NotNull` plus `@Size` | Container size does not constrain its elements |
-| Nested DTO | `@Valid`, plus `@NotNull` if required | Cascade ignores null; `@Valid` is not a constraint itself |
-| Temporal value | `@Past`, `@Future`, or inclusive variants | Align clock and inclusive/exclusive contract |
-| Duration/byte size | Named validation method or suitable custom/provider constraint | `@Positive Duration`/`DataSize` is unsupported |
-
-Boot 3 / Boot 4 DTO example; each public type normally lives in its existing matching source file:
+| Required text/ID | `@NotBlank` (or the project's composed `@RequiredId`), optionally `@Size` | Already rejects null; `@NotNull` is redundant |
+| Required enum/object | `@NotNull(message = "Order is required")` | `@NotBlank` is only for character sequences |
+| Number/range | `@Min`/`@Max`, `@Positive`, `@PositiveOrZero` | Nullable wrappers still need `@NotNull` if required |
+| Optional format | `@Email`, `@Pattern` | Null is valid |
+| Collection | `@NotEmpty` or `@NotNull` + `@Size` | Does not constrain elements; use `List<@NotNull @Valid X>` |
+| Nested object | `@Valid` (+ `@NotNull` if required) | `@Valid` is not a constraint; it skips null |
+| Duration/byte size | Named check or custom constraint | `@Positive Duration` is unsupported |
 
 ```java
-import jakarta.validation.Valid;
-import jakarta.validation.constraints.Email;
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Size;
-import java.util.List;
-
-public record CreateDeviceInput(
+public record CreateOrderInput(
         @NotBlank @Size(max = 100) String name,
-        @NotNull DeviceKind kind,
-        @NotNull @Min(1) @Max(100) Integer channelLimit,
-        @Email String contactEmail,
-        @NotEmpty @Size(max = 32) List<@NotNull @Valid ChannelInput> channels) {}
-
-public record ChannelInput(@NotBlank @Size(max = 50) String name) {}
-public enum DeviceKind { SENSOR, GATEWAY }
+        @NotNull OrderKind kind,
+        @NotNull @Min(1) @Max(100) Integer quantity,
+        @NotEmpty @Size(max = 32) List<@NotNull @Valid LineInput> lines) {}
 ```
 
-The example's email is optional; blank handling belongs to the explicit API contract. Optional fields need separate tests for missing, explicit null, empty, whitespace, and valid values. A primitive cannot distinguish an omitted value from its default after binding; use a wrapper or the framework's presence-aware input representation for patch semantics. Never normalize missing/null into the same value unless the contract says so.
+- Use wrappers (`Integer`, `Boolean`) when absence matters; a primitive cannot distinguish omitted from default.
+- Put a bound shared with domain code in a constant and reference it: `@Min(MIN_VOLUME) @Max(MAX_VOLUME) int volume`.
+- Add `message` when it states a stable domain rule ("ID is required"); defaults are fine otherwise.
+- Match GraphQL schema nullability to the Java constraints; GraphQL coercion may reject before Bean Validation runs. Prefer separate create/update inputs over validation groups.
 
-Match GraphQL schema nullability, list-element nullability, enum values, custom scalars, and Java types. GraphQL coercion may reject an input before Bean Validation; neither layer substitutes for the other. Test the actual error shape and classification, without echoing credentials or full rejected payloads.
+## Shared composed constraints
 
-Use validation groups only when a shared DTO genuinely has different contracts and the framework selects those groups. Separate create/update inputs are often clearer. Default-group constraints do not automatically run just because a custom group is selected; use deliberate group composition/sequences and test them. Default messages are acceptable; customize messages when they explain a domain rule or stable public error contract, not merely for style.
+When the same rule repeats across features (IDs, codes), define one composed constraint in the shared `annotations` package instead of repeating `@NotBlank(message = ...)` or writing static checker utilities:
+
+```java
+@Documented
+@NotBlank
+@Constraint(validatedBy = {})
+@ReportAsSingleViolation
+@Target({ElementType.FIELD, ElementType.METHOD, ElementType.PARAMETER, ElementType.ANNOTATION_TYPE,
+        ElementType.TYPE_USE, ElementType.RECORD_COMPONENT})
+@Retention(RetentionPolicy.RUNTIME)
+public @interface RequiredId {
+    String message() default "ID is required";
+    Class<?>[] groups() default {};
+    Class<? extends Payload>[] payload() default {};
+}
+```
+
+`@ReportAsSingleViolation` yields one stable message. Include `PARAMETER` for method validation and `RECORD_COMPONENT`/`TYPE_USE` for records and container elements.
 
 ## Boundary and method validation
 
-- REST body validation uses `@Valid @RequestBody`; GraphQL annotated arguments can use `@Valid @Argument` with a configured Bean Validation provider. Confirm the integration and error resolver in the installed version, rather than claiming annotations alone always activate validation.
-- Service method validation normally uses a Spring bean annotated `@Validated` and a configured method-validation postprocessor (usually supplied by Boot when validation is installed). External calls must pass through the proxy. Direct construction, self-invocation, and non-interceptable methods do not prove validation works.
-- Spring MVC 6.1+ has native controller method validation. For that path, remove class-level `@Validated` on controllers rather than accidentally selecting the older AOP path. Argument validation and method validation can raise different exceptions (`MethodArgumentNotValidException` versus `HandlerMethodValidationException`); test the target version's mapping. This caveat does not remove `@Validated` from proxied service validation.
-- Constraints on interface methods and overrides must obey Bean Validation inheritance rules; do not strengthen overridden parameter preconditions by adding incompatible constraints to implementations.
-- Return-value constraints can protect a real invariant, but do not assert `@Min(1)` on counts where zero is valid.
-- Keep validation synchronous and local where practical. Uniqueness, authorization, repository existence, and device state transitions usually belong to the service/domain transaction or concurrency boundary, not a validator that performs hidden I/O.
-
-Example service boundary (Boot 3 / Boot 4, validation infrastructure required):
+- **Controllers:** `@Valid @RequestBody` (REST) or `@Argument @Valid` (GraphQL) on input DTOs. Spring 6.1+ validates controller methods natively; do not put `@Validated` on controllers.
+- **Services, repositories, clients:** annotate the class `@Validated` and constrain parameters (`find(@RequiredId String orderId)`, `save(@NotNull(message = "Order is required") Order order)`). This guards every entry path — jobs, listeners, other services — not just HTTP.
+- Method validation runs only through the Spring proxy: self-invocation and `new` bypass it.
+- Do not strengthen parameter constraints in overriding implementations; put them on the interface or the concrete bean consistently.
+- Keep validators local and side-effect-free. Existence, uniqueness, ownership and state transitions belong to the service/domain, not a validator doing I/O.
 
 ```java
-import jakarta.validation.constraints.NotBlank;
-import org.springframework.stereotype.Service;
-import org.springframework.validation.annotation.Validated;
-
-@Service
+@Repository
 @Validated
-public class DeviceIdPolicy {
-    public String requireDeviceId(@NotBlank String deviceId) {
-        return deviceId;
+public class OrderRepository {
+    private final ConcurrentHashMap<String, Order> ordersById = new ConcurrentHashMap<>();
+
+    public Optional<Order> find(@RequiredId String orderId) {
+        return Optional.ofNullable(ordersById.get(orderId));
     }
 }
 ```
 
-A plain unit test of `new DeviceIdPolicy()` tests Java behavior, not this annotation. Obtain the bean from a validation-enabled context and assert that invalid input fails through the proxy; see [testing.md](testing.md).
-
 ## Cross-field rules
 
-Prefer existing field constraints and named domain predicates. Introduce a class-level custom constraint only for a real relationship that a single-field annotation cannot express. Define inclusive/exclusive behavior explicitly; do not describe “strictly after” while permitting equality.
-
-Example of an inclusive numeric range. The annotation and validator are separate public types; imports are shown to make the contract unambiguous.
+Use a class-level constraint only for a relationship one field cannot express. Put the annotation and validator next to the DTO; put named predicates on the record so the validator reads as rules:
 
 ```java
-import jakarta.validation.Constraint;
-import jakarta.validation.Payload;
-import java.lang.annotation.ElementType;
-import java.lang.annotation.Retention;
-import java.lang.annotation.RetentionPolicy;
-import java.lang.annotation.Target;
-
-@Constraint(validatedBy = PollingRangeValidator.class)
 @Target(ElementType.TYPE)
 @Retention(RetentionPolicy.RUNTIME)
-public @interface ValidPollingRange {
-    String message() default "Minimum must not exceed maximum";
+@Constraint(validatedBy = DeliveryInputValidator.class)
+public @interface ValidDeliveryInput {
+    String message() default "Invalid delivery input";
     Class<?>[] groups() default {};
     Class<? extends Payload>[] payload() default {};
 }
 ```
 
 ```java
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Positive;
+public class DeliveryInputValidator implements ConstraintValidator<ValidDeliveryInput, DeliveryInput> {
 
-@ValidPollingRange
-public record PollingRangeInput(
-        @NotNull @Positive Integer minimumSeconds,
-        @NotNull @Positive Integer maximumSeconds) {
-
-    public boolean hasBothBounds() {
-        return minimumSeconds != null && maximumSeconds != null;
-    }
-
-    public boolean hasOrderedBounds() {
-        return minimumSeconds <= maximumSeconds;
-    }
-}
-```
-
-```java
-import jakarta.validation.ConstraintValidator;
-import jakarta.validation.ConstraintValidatorContext;
-
-public class PollingRangeValidator
-        implements ConstraintValidator<ValidPollingRange, PollingRangeInput> {
     @Override
-    public boolean isValid(PollingRangeInput value, ConstraintValidatorContext context) {
-        return value == null || !value.hasBothBounds() || value.hasOrderedBounds();
+    public boolean isValid(DeliveryInput input, ConstraintValidatorContext context) {
+        if (input == null || input.mode() == null || input.isPickup()) {
+            return true;
+        }
+        if (input.hasCompleteAddress()) {
+            return true;
+        }
+        context.disableDefaultConstraintViolation();
+        context.buildConstraintViolationWithTemplate("DELIVERY mode requires a complete address")
+                .addConstraintViolation();
+        return false;
     }
 }
 ```
 
-The validator leaves null handling to `@NotNull` on the object/fields, and accepts equal bounds. Test null, each missing bound, equal, ordered, reversed, and invalid individual bounds. Keep validators stateless/thread-safe; add property-path violations when clients need a field-specific error. For a reusable property annotation, include the required `FIELD`, `PARAMETER`, `TYPE_USE`, or record-related targets deliberately rather than copying an incompatible target set.
+- Return `true` for null and leave requiredness to `@NotNull`.
+- Use `disableDefaultConstraintViolation()` + one violation per problem when clients need specific messages; add `addPropertyNode` when they need field paths.
+- Validators must be stateless and thread-safe. Define inclusive/exclusive bounds explicitly.
+
+## Validation errors and tests
+
+- Map `ConstraintViolationException` and `MethodArgumentNotValidException`/`HandlerMethodValidationException` centrally (`@RestControllerAdvice` or a GraphQL `DataFetcherExceptionResolverAdapter`) to a client error with a stable code extension. Do not echo rejected secrets or full payloads. See [exception-handling.md](exception-handling.md).
+- Test constraints/validators with a plain `Validator` from `Validation.buildDefaultValidatorFactory()` (close the factory in `@AfterAll`): null, each missing part, boundaries, valid.
+- Test method validation through a proxy: `@SpringJUnitConfig({OrderRepository.class, ValidationAutoConfiguration.class})`, mock collaborators with `@MockitoBean`, assert `ConstraintViolationException` and the message for each constrained parameter (parameterize blank values like `" "`, `"\t\n"`). Keep behavior tests on a plain instance.
+- Test the API boundary once for error shape. See [testing.md](testing.md).
 
 ## Validation is not authorization
 
-A valid UUID/client ID does not prove identity, ownership, role, or permission. Check authenticated principal-to-client/session ownership and tenant/resource authorization on every entry path, including subscriptions, keepalive, logout, cancellation, and cache hits. Never accept a caller-supplied tenant/client ID as proof of scope.
-
-Authorize before accessing a cached value. If authorization is inside a `@Cacheable` method body, a hit bypasses it. Keep a non-cached authorization facade calling a separate cached query bean, or use a correctly ordered security interceptor verified by hit/miss tests. Avoid self-invocation as a purported proxy boundary.
+A valid ID proves nothing about identity, ownership or role. Authorize on every entry path (queries, mutations, subscriptions, keepalive, logout) and before any cache read. Never trust a caller-supplied tenant/client ID as scope. If authorization lives inside a `@Cacheable` method, cache hits skip it.
 
 ## Classify state before eviction
 
-| State | Example responsibility | Retention/invalidation decision |
+| State | Example | Retention/invalidation |
 |---|---|---|
-| Authoritative in-memory | Current configuration, operation/conflict registry | Explicit lifecycle; arbitrary eviction can lose correctness |
-| Observed state | Latest device snapshot, discovery observations | Freshness/version/source semantics; stale is not necessarily absent |
-| Session state | Authenticated ownership, expiry, subscriptions | Security expiry, logout/revocation and coordinated cleanup |
-| Durable state | Actual database/file-backed records | Persistence/transaction semantics proven by implementation |
-| Disposable derived cache | Recomputable expensive lookup/projection | Bounded memory and tolerated staleness; removal must be safe |
+| Authoritative in-memory | Current config, operation/conflict registry | Explicit lifecycle; arbitrary eviction breaks correctness |
+| Observed state | Latest device/order snapshot from an external system | Replaced on fresh observation; cleared on disconnect/lifecycle event |
+| Session state | Authenticated client, attempts, subscriptions | Security expiry, logout/revocation, coordinated cleanup |
+| Durable state | Database/file records | Transaction semantics |
+| Disposable derived cache | Recomputable expensive lookup | Bounded size + TTL; removal must be safe |
 
-Choose a cache only after specifying source of truth, miss behavior, freshness tolerance, key cardinality, ownership, concurrency, and invalidation events. Session expiry may trigger stream/transport cleanup; replacing it with a generic TTL cache can silently discard that behavior. If no disposable expensive lookup exists, no cache is necessary.
+- Hold authoritative/observed in-memory state in a `@Repository` with a `ConcurrentHashMap` keyed by owner ID, store immutable values (`List.copyOf`), and expose an explicit `clear<Owner>Data(id)` called from the lifecycle event (e.g. disconnect). This is not a cache; do not replace it with TTL eviction.
+- Expire session-like state (login attempts, sessions) with a `@Scheduled` sweep or explicit expiry check driven by an injected `Clock`, so tests control time.
+- Only a disposable derived value justifies a cache. If none exists, add no cache.
 
-## Optional bounded Caffeine configuration
+## Spring cache abstraction
 
-Use this only when Caffeine and Spring cache support are installed and appropriate. Confirm Boot 4's modular cache dependencies rather than assuming a starter from another release exists. `@EnableCaching` installs interception; defining a manager alone does not make annotations run.
+Only when a disposable derived cache is justified and Spring cache + Caffeine are installed:
 
 ```java
-import com.github.benmanes.caffeine.cache.Caffeine;
-import java.time.Duration;
-import org.springframework.cache.annotation.EnableCaching;
-import org.springframework.cache.caffeine.CaffeineCacheManager;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
-
 @Configuration(proxyBeanMethods = false)
 @EnableCaching
 class LookupCacheConfiguration {
     @Bean
     CaffeineCacheManager cacheManager() {
-        var manager = new CaffeineCacheManager("deviceViews", "deviceLists");
+        var manager = new CaffeineCacheManager("orderViews");
         manager.setAllowNullValues(false);
-        manager.setCaffeine(Caffeine.newBuilder()
-                .maximumSize(1_000)
-                .expireAfterWrite(Duration.ofSeconds(30))
-                .recordStats());
+        manager.setCaffeine(Caffeine.newBuilder().maximumSize(1_000).expireAfterWrite(Duration.ofSeconds(30)));
         return manager;
     }
 }
 ```
 
-Size and TTL here are illustrative, not production capacity advice. Promote them to validated properties if operational tuning requires it. Bound by weight rather than entry count if values vary greatly in size. `recordStats()` enables provider statistics; it does not prove metrics are exported. Cache warming is optional: bound its workload and call a proxied query bean rather than self-invoking annotations or creating an uncontrolled startup stampede.
-
-## Cache keys, proxies, and result rules
-
-- `@Cacheable` can skip method execution on a hit. It must not hide required writes, audit/notification effects, or per-request security checks.
-- `@CachePut` always invokes the method and stores its result. It is not a transaction-aware write-through store by itself.
-- `@CacheEvict` normally runs after successful invocation; `beforeInvocation=true` changes failure behavior, not commit semantics. `@Caching` combines related operations.
-- Cache advice normally uses Spring proxies: self-invocation bypasses caching and eviction. Test through the real bean. Use a separate existing query/service boundary rather than a self-injected proxy workaround.
-- `condition` is evaluated before invocation and cannot use `#result`. `unless` can veto storage after the result exists. With `Optional`, Spring normally unwraps the contained value; `#result` refers to that value, not the `Optional` wrapper.
-- Define negative-cache behavior explicitly. With null values disabled, exclude null results or return/throw according to a documented not-found contract. Do not accidentally cache absence forever, or promise that a nullable method is never cached without checking the provider/settings.
-- `sync=true` has provider and annotation restrictions (including no `unless`) and is not distributed single-flight. Concurrent misses, refresh, load failure, and cancellation still need tests appropriate to the provider/version.
-
-Example annotation on an existing public proxied query method:
-
-```java
-@Cacheable(cacheNames = "deviceViews", unless = "#result == null")
-public DeviceView findView(String tenantId, String deviceId) {
-    return source.findView(tenantId, deviceId);
-}
-```
-
-`source` is the application's actual lookup collaborator, and `DeviceView` is the immutable snapshot below. This fragment intentionally uses Spring's default multi-argument `SimpleKey`; it preserves argument boundaries instead of concatenating ambiguous strings. Scope the cache region to this method's key contract, or use a dedicated record key/key generator when methods would collide. Include tenant, authorization-relevant scope, locale/filter/version when they change the result. Authentication/authorization must execute **outside** this cached method on every request.
-
-If a SpEL key uses parameter names, verify compiler parameter metadata; `#p0`/`#p1` are positional alternatives. Do not put an individual lookup and a list lookup into the same region under colliding keys such as a literal `"all"` that could also be an ID.
-
-## Immutable values and ownership
-
-```java
-import java.util.List;
-
-public record DeviceView(String id, String name, List<String> tags) {
-    public DeviceView {
-        tags = List.copyOf(tags);
-    }
-}
-```
-
-This snapshot is immutable because the elements are immutable strings. `List.copyOf` copies the container, not arbitrary mutable nested objects, and rejects null elements. A record containing a mutable model/list is not deeply immutable merely because it is a record.
-
-Copying a mutable value **inside a `@Cacheable` method does not protect cache hits**: that returned object becomes the shared cached object and the method body does not run on hits. Prefer immutable cache values. If an existing API requires mutable results, put a copying facade **outside** the cached bean so every hit and miss passes through the ownership conversion; copy all mutable parts deliberately and test them. Do not promise safe “deep copies” from a builder, serialization roundtrip, or one shallow list copy.
+- Always bound size and TTL; move them to validated properties if operators tune them.
+- `@Cacheable` skips the method on hits — never put writes, auditing or authorization inside it. Annotate a public method on a separate bean; self-invocation bypasses the proxy.
+- Key must include every input that changes the result (tenant, scope, filters). Default `SimpleKey` over multiple args is safe; never concatenate strings.
+- Cache only immutable values; a hit returns the same shared object.
+- With nulls disabled use `unless = "#result == null"`; decide negative caching explicitly.
+- Local Caffeine is per-process; multiple nodes do not invalidate each other.
 
 ## Invalidation and consistency
 
-Map every write/event to affected entries: individual projections, parent/child views, lists, filtered searches, aggregates, negative entries, and any authorization-derived views. Updating one item does not invalidate cached lists automatically.
+- Map every write/event to every affected entry: item, lists, aggregates, negative entries. Updating an item does not evict lists.
+- Evict after successful commit for transactional stores; test rollback.
+- Observed state must follow ACK/confirmation, not optimistic mutation. A late response must not overwrite newer state without a correlation/version rule.
+- Do not mix manual cache-aside and annotations for the same operation.
 
-- Use targeted eviction when the key is known, or bounded-region eviction when affected list keys cannot be enumerated. Broad `allEntries=true` is simple but can cause load spikes and evicts other tenants in a shared region; choose deliberately.
-- For an actual transactional store, synchronize mutation/eviction with **successful commit** using the project's transaction-aware cache integration or after-commit event handling. Test rollback and the commit/eviction failure window. `@Transactional` plus `@CachePut` does not by itself establish the required advice order or atomicity.
-- After-commit eviction avoids publishing rolled-back state, but it does not eliminate every race: an older concurrent read can repopulate stale data after eviction. Use versioned keys/values, source-version checks, serialized updates, or another explicit strategy when that consistency matters.
-- A local Caffeine cache is process-local. Multiple nodes do not invalidate each other automatically. A distributed provider likewise does not make database/cache updates atomic or authorization revocation immediate. Define cross-node invalidation, failure behavior, and acceptable staleness before adopting it.
-- Observed state should reflect ACK/confirmation semantics rather than optimistic cache mutation unless the product explicitly distinguishes desired and observed values. Timeout does not prove nondelivery; late responses must not overwrite newer state without a correlation/version rule.
-- Manual cache-aside code is appropriate only when annotations cannot express the lifecycle. Preserve null handling, load failures, races, and security; do not duplicate both manual lookup and annotations for the same operation.
+## Reactive
 
-## Verification checklist
+Applies only when the project uses Reactor/WebFlux.
 
-- Test valid/invalid/null inputs and nested null elements through the real API boundary; test Bean Validation itself separately when useful.
-- Test class-level relationships and any group selection; assert the intended violation path/type, not only an arbitrary failure.
-- Test actual proxy validation/caching, cache hit and miss, tenant separation, immutable-value ownership, null/negative lookup behavior, and load failures.
-- Test updates/deletes plus list/search invalidation; include transaction rollback/commit effects only when real transactions exist.
-- Test unauthorized calls with a warm cache, revocation/session expiry, and multi-node behavior if deployed that way.
-- Use a controllable ticker/clock where supported to test expiry without sleeps. Observe bounded capacity and actual provider statistics/exports rather than assuming Actuator proves them.
-
-See [configuration.md](configuration.md) for validated properties, lifecycle and secrets; see [testing.md](testing.md) for the version-aware execution and integration test boundaries.
+- `@Validated` method validation on a method returning `Mono`/`Flux` throws `ConstraintViolationException` **synchronously at call time**, before any publisher exists. Test with `assertThatThrownBy(() -> service.observe(" "))`, not `StepVerifier.expectError`. Callers assembling streams lazily should wrap the call in `Mono.defer`/`Flux.defer` if they need the failure as an error signal.
+- Observation repositories pair the state map with a per-owner `Sinks.Many` (`multicast().directBestEffort()`), publish only when the stored value changed, treat `FAIL_ZERO_SUBSCRIBER`/`FAIL_OVERFLOW` as expected misses (`orThrow()` otherwise), and on lifecycle clear remove the sink and `tryEmitComplete()` so subscribers terminate.
+- Serialize concurrent `tryEmitNext` on one sink (e.g. `synchronized (sink)`); sinks are not safe for concurrent emission.
+- Read-through over a remote source: `Mono.defer(() -> Mono.justOrEmpty(repository.find(id))).switchIfEmpty(fetchAndStore(id))`; do not use `@Cacheable` on `Mono`-returning methods unless the provider's async support is verified.
+- Do not cache subscriptions or `Flux` instances as values; cache data, and share streams through sinks.

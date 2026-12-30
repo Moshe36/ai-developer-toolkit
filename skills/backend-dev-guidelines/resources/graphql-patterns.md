@@ -1,202 +1,223 @@
 # GraphQL Patterns
 
-Schema-first Spring for GraphQL APIs, including asynchronous commands and long-lived subscriptions. Examples are illustrative fragments: `LinkService`, DTOs, mappers, watch registrations, and ownership checks are application types, not framework APIs.
+Schema-first Spring for GraphQL. `OrderService`, `OrderMapper`, `OrderGql`, `OrderInput`, and `RequiresPermission` are illustrative application types, not framework APIs.
 
 ## Table of Contents
 
 - [Discover before implementing](#discover-before-implementing)
-- [Contract and input parity](#contract-and-input-parity)
-- [Thin queries and asynchronous mutations](#thin-queries-and-asynchronous-mutations)
+- [Schema layout and contract](#schema-layout-and-contract)
+- [Input binding and validation](#input-binding-and-validation)
+- [Thin controllers](#thin-controllers)
+- [Command completion semantics](#command-completion-semantics)
 - [Pagination and batching](#pagination-and-batching)
-- [Subscription contract](#subscription-contract)
-- [Demand, emissions, and cleanup](#demand-emissions-and-cleanup)
-- [Snapshot and confirmation races](#snapshot-and-confirmation-races)
 - [Authorization and transport security](#authorization-and-transport-security)
 - [Errors and verification](#errors-and-verification)
 - [References](#references)
+- [Reactive](#reactive)
 
 ## Discover before implementing
 
-Read the build, schema, runtime wiring, controllers, service return types, security chain/interceptors, and tests. Identify the actual Java, Boot, Spring GraphQL, GraphQL Java, and Reactor versions; use their matching documentation and imports. Boot 3 and Boot 4 are not interchangeable dependency templates. Both use `jakarta.validation`; Boot customizer/test package locations can change between majors.
+Read the build, schema directory, `RuntimeWiringConfigurer`, existing controllers, service return types, security config and GraphQL interceptors, exception resolvers, and controller tests. Match the resolved Boot, Spring GraphQL, GraphQL Java, and Spring Security versions; Boot 4 moved test auto-configuration (`org.springframework.boot.graphql.test.autoconfigure.GraphQlTest`).
 
-## Contract and input parity
+## Schema layout and contract
 
-Define the SDL contract first, then align Java binding, validation, mapping, and tests. Boot normally discovers `.graphqls`/`.gqls` resources under `classpath:graphql/**`; files are merged, not imported by a magic main schema. Follow configured locations. Define each root type once and use `extend type` for additional definitions when splitting by feature.
+Define the SDL first, then align Java binding, validation, mapping, and tests. Boot merges every `.graphqls` under `classpath:graphql/**`. Follow the project's layout; the team default is:
+
+```text
+src/main/resources/graphql/
+  queries/queries.graphqls              # the single `type Query`
+  mutations/mutations.graphqls          # the single `type Mutation`
+  subscriptions/subscriptions.graphqls  # the single `type Subscription`
+  types/<Feature>.graphqls              # feature types, inputs, enums
+  scalars.graphqls                      # scalar declarations
+```
+
+Define each root type once; a project that splits roots per feature uses `extend type Query` instead.
 
 ```graphql
-enum LinkMode { ACTIVE INACTIVE }
+enum EOrderStatus { OPEN SHIPPED CANCELLED }
 
-input SetLinkModeInput {
-  linkId: ID!
-  mode: LinkMode!
+input OrderInput {
+  status: EOrderStatus!
+  note: String
 }
 
-type Link {
+type Order {
   id: ID!
-  mode: LinkMode!
-  description: String
+  status: EOrderStatus!
+  note: String
 }
 
-type Query { link(linkId: ID!): Link }
-type Mutation { setLinkMode(input: SetLinkModeInput!): Link! }
-type Subscription { linkChanged(linkId: ID!): Link! }
+type Query {
+  "Current order. Fails with NOT_FOUND when the order does not exist."
+  order(orderId: ID!): Order!
+}
+
+type Mutation {
+  updateOrder(orderId: ID!, input: OrderInput!): Order!
+}
 ```
+
+- Keep separate `input` and output types even when they look alike.
+- Use `ID!` for identifiers (binds to `String`). `Int` is signed 32-bit; use a `Long` scalar for `long`.
+- Declare custom scalars in `scalars.graphqls` and register them in one `RuntimeWiringConfigurer` bean (e.g. `ExtendedScalars.GraphQLLong`, `DateTime`, `Date`). A declaration alone provides no coercion.
+- SDL enum values equal Java enum constants. Follow the project's enum naming (e.g. an `E` prefix) identically in SDL and Java.
+- Choose nullability deliberately: `[Order!]!` allows an empty list but no null list/elements; a failed non-null field nulls the nearest nullable ancestor. A nullable lookup may return null for absence when that is the documented contract.
+- Document non-obvious semantics (cursor rules, error cases, emission order) with SDL descriptions (`"..."`), which clients see through introspection; `#` comments are invisible to them.
+
+## Input binding and validation
 
 ```java
-public enum LinkMode { ACTIVE, INACTIVE }
-
-public record SetLinkModeInput(
-        @NotBlank String linkId,
-        @NotNull LinkMode mode) {}
+public record OrderInput(
+        @NotNull EOrderStatus status,
+        @Size(max = 500) String note) {}
 ```
 
-- Imports: constraints from `jakarta.validation.constraints`, `@Valid` from `jakarta.validation.Valid`, mapping annotations from `org.springframework.graphql.data.method.annotation`.
-- `@NotBlank` is for strings; enums/objects use `@NotNull`. `@Size` does not imply non-null. Required nested inputs need both `@NotNull` and `@Valid`; bound collections need size limits and element validation.
-- GraphQL `ID` can bind to `String`; `Int` is signed 32-bit, not an arbitrary Java `long`. Match scalar coercion, enum wire values, and output properties. Register custom scalars through existing `RuntimeWiringConfigurer`; declaring `scalar DateTime` alone supplies no coercion implementation. Jackson annotations are not GraphQL schema mapping rules.
-- Match nullability deliberately: `[Link!]!` allows an empty list but neither a null list nor null elements. A failed non-null field bubbles to the nearest nullable ancestor, possibly nulling all `data`.
-- A nullable lookup may legitimately return null for absence if that is the published contract; do not universally replace null with an exception. Decide whether absence is normal or an error and test it.
-- GraphQL rejects invalid enum/non-null inputs before fetching. Bean Validation enforces application constraints only with a configured validator and supported invocation path; test the actual resolver rather than assuming a particular error envelope.
+- Put constraints on input record components and the controller parameter: `@Argument @Valid OrderInput input`, `@Argument @NotBlank String orderId`. Spring GraphQL applies Bean Validation to `@Argument` parameters itself and raises `ConstraintViolationException`; do not add class-level `@Validated` to GraphQL controllers. Prefer constraint annotations over hand-written static validator helpers.
+- `@NotBlank` for strings, `@NotNull` for enums/objects; `@Size` does not imply non-null. Required nested inputs need `@NotNull @Valid`; collections need size limits and element constraints.
+- GraphQL rejects invalid enum values and missing non-null arguments before the controller runs. Test the real resolver rather than assuming an error shape.
 
 ### Omission is not explicit null
 
-For a partial-update field, define all three outcomes: omitted = unchanged, explicit null = clear or reject, value = replace. A nullable Java field or `Optional` usually collapses omission and null. Where the distinction matters, Spring GraphQL supports `org.springframework.graphql.data.ArgumentValue`, including nested input fields in supported versions:
+For partial updates define three outcomes: omitted = unchanged, explicit null = clear or reject, value = replace. A nullable field collapses omission and null. Where the distinction matters, use `org.springframework.graphql.data.ArgumentValue<T>` (`isOmitted()`, `value()`), avoid SDL defaults that defeat patch semantics, and test omitted/null/value cases. Keep a plain nullable field when omission and null intentionally mean the same thing.
+
+## Thin controllers
+
+- Place controllers in `feature/<name>/controller/<Name>Controller`, annotated `@Controller` with `@RequiredArgsConstructor` and `private final` service and mapper fields.
+- Name the method after the schema field; give the mapping annotation a value only when the Java name differs. `@Argument` names come from `-parameters` (set by the Boot parent); name them explicitly if the build lacks it.
+- Each operation binds, delegates to one service call, and maps the result with the feature's MapStruct mapper. No business rules, no try/catch: exceptions propagate to the resolvers.
+- Never return domain or persistence objects carrying internal state; return GraphQL DTOs with one consistent suffix per project (e.g. `OrderGql`).
+- Put computed or converted fields in a dedicated `@Controller` named `<Type>FieldResolver` using `@SchemaMapping(typeName = "Order", field = "createdAt")`, instead of adding presentation fields to DTOs.
+- A mutation returns the changed resource or a designed payload, not a constant `true`.
+- Every operation carries a security annotation (see [Authorization](#authorization-and-transport-security)).
 
 ```java
-public record PatchLinkInput(
-        @NotBlank String linkId,
-        ArgumentValue<String> description) {}
-```
+@Controller
+@RequiredArgsConstructor
+public class OrderController {
 
-An application service checks `description.isOmitted()` before using `description.value()`, which can be null. Validate a provided value and whether clearing is legal; do not put unsupported string constraints on the wrapper itself. Verify binder/validation support for the resolved version, including nested fields and variables. SDL defaults can replace omitted values, so avoid defaults that destroy patch semantics. Keep a plain nullable field when omission and null intentionally mean the same thing.
+    private final OrderService orderService;
+    private final OrderMapper orderMapper;
 
-## Thin queries and asynchronous mutations
+    @QueryMapping
+    @RequiresPermission("ORDER_VIEW")
+    public OrderGql order(@Argument String orderId) {
+        return orderMapper.toGql(orderService.getOrder(orderId));
+    }
 
-Inside an application `@Controller` with constructor-injected service and mapper:
-
-```java
-@QueryMapping("link")
-@PreAuthorize("hasAuthority('link:read')")
-public LinkGql link(@Argument("linkId") String linkId) {
-    return mapper.toGql(service.getLink(linkId));
-}
-
-@MutationMapping("setLinkMode")
-@PreAuthorize("hasAuthority('link:write')")
-public CompletableFuture<LinkGql> setLinkMode(
-        @Argument("input") @Valid SetLinkModeInput input) {
-    return service.setLinkMode(input.linkId(), input.mode())
-            .thenApply(mapper::toGql);
+    @MutationMapping
+    @RequiresPermission("ORDER_EDIT")
+    public OrderGql updateOrder(@Argument String orderId, @Argument @Valid OrderInput input) {
+        return orderMapper.toGql(orderService.updateOrder(orderId, orderMapper.toCommand(input)));
+    }
 }
 ```
 
-Use explicit field/argument names to avoid coupling the contract to Java parameter metadata. Map at the boundary, enforce business invariants and resource authorization in the service. Reuse an existing mapper; do not require MapStruct for a trivial projection.
+If the service is asynchronous, return its type (`CompletableFuture<OrderGql>` via `thenApply(orderMapper::toGql)`). Never call `.join()`, `.get()`, or `.subscribe()` in a controller.
 
-Return the existing asynchronous type. Do not call `.join()`, `.get()`, or `.block()` in a resolver, and do not call `.subscribe()` to detach the work from GraphQL. A `thenApply` mapper should be quick and non-blocking. Do not wrap blocking I/O in `completedFuture` or default-pool `supplyAsync` and call it non-blocking; use the application's established executor/stack and propagate security/correlation context across thread changes.
+## Command completion semantics
 
-**Name the completion milestone.** The SDL above is valid only if the service future completes with the promised link state. A queued command, transport ACK, and freshly observed target state are distinct:
+A mutation's return type promises a state. Name which milestone completes it:
 
 | Milestone | What the response may promise |
 | --- | --- |
-| Accepted | The application admitted the request; execution may still fail. |
-| ACK | The peer acknowledged the command according to its protocol; not necessarily applied. |
-| Confirmed | A correlated fresh observation satisfies the requested condition. |
+| Accepted | Request admitted; execution may still fail. |
+| ACK | Peer acknowledged the command; not necessarily applied. |
+| Confirmed | A fresh, correlated observation satisfies the requested state. |
 
-If the service only returns acceptance, return an explicitly designed acceptance/operation payload, not a fictional confirmed `Link`. An operation ID/status query requires a real lifecycle, access control, retention, and recovery contract; do not invent one merely to avoid waiting. Document timeouts, rejection, busy state, partial batch failure, and unknown outcome after disconnection. GraphQL serializes top-level mutation fields, not every command from different requests; concurrency control belongs in the service.
+Return the resource type only for confirmed results; otherwise return a designed acceptance payload. Document timeout, rejection, busy, and unknown-outcome behavior. GraphQL serializes top-level mutation fields only within one request; concurrency control belongs in the service.
 
 ## Pagination and batching
 
-- Bound every potentially growing collection and batch input. Validate page/count arguments and impose server-side limits even for nested fields. A default count without a maximum is not a bound.
-- Follow the existing offset/cursor contract. Cursor connections need stable ordering with a unique tie-breaker, opaque cursors, and documented behavior under concurrent changes. Use Spring Data adapters only when Spring Data is actually installed and configured.
-- Nested resolvers that load once per parent cause N+1 I/O, including remote API calls. Use `@BatchMapping` for straightforward associations; use `BatchLoaderRegistry` plus `org.dataloader.DataLoader` when keys, filters, or context need explicit handling.
-- Return loader futures; joining before dispatch can stall execution. A mapped loader must associate results with the correct keys; ordered loaders must preserve requested ordering and missing-result semantics.
-- Keep DataLoader caches scoped to execution, not shared across users. Include tenant/filter dimensions in keys when relevant, enforce access in batch loads, cap batch sizes, and test mutation invalidation and long-lived subscription cache behavior for the actual version.
-
-## Subscription contract
-
-Subscriptions use `@SubscriptionMapping` and a Reactive Streams publisher, commonly `reactor.core.publisher.Flux`:
-
-```java
-@SubscriptionMapping("linkChanged")
-@PreAuthorize("hasAuthority('link:read')")
-public Flux<LinkGql> linkChanged(@Argument("linkId") String linkId) {
-    return service.watchLink(linkId).map(mapper::toGql);
-}
-```
-
-The application watch API must authorize the requested resource and define:
-
-| Decision | Required contract |
-| --- | --- |
-| Scope | Resource, tenant, user, or client; never broadcast another caller's state. |
-| Initial value | Fresh events only, initial snapshot plus updates, or bounded replay. |
-| Delivery | Best-effort state projection versus durable event history. |
-| Ordering | Per-resource sequence/revision, duplicate handling, and any global-order guarantee. |
-| Reconnect | Re-read current state, resume from a durable cursor, or explicitly lose intervening updates. |
-| Limits | Subscribers, idle lifetime, event size/rate, buffer capacity, slow-client behavior. |
-
-`Sinks.many().replay().latest()` retains one latest value for new subscribers; it is not fresh-command confirmation, a durable log, or a complete slow-consumer policy. A hot sink can miss events before subscription; a cold publisher can allocate a listener per subscription. Choose intentionally. Async child-field fetching can also affect delivery order: check GraphQL Java's version-specific ordering support rather than assuming source order survives execution; ordered delivery can introduce buffering and head-of-line blocking.
-
-## Demand, emissions, and cleanup
-
-1. Allocate per-subscriber listeners/resources on subscription, usually with `Flux.defer`, not while constructing a publisher that might never be subscribed.
-2. At a callback boundary, select an explicit bounded queue, error-on-overflow policy, or latest-only coalescing for replaceable snapshots. Reactor's no-argument `onBackpressureBuffer()` and common `Flux.create` buffer defaults can be unbounded. Never use them as a production default.
-3. Bound the entire chain: sink queues, callback ingress, scheduler/prefetch, event sizes, transport output, and subscriber count. Reactive Streams demand does not automatically slow a UDP source, callback producer, or remote device. A bound on one queue is not an end-to-end memory bound.
-4. For snapshots, dropping intermediate versions may be correct if clients can detect gaps and re-read. For commands/audit events, silent loss is not correct: fail with a recoverable signal or use the existing durable mechanism. Do not promise durability from an in-memory sink.
-5. Serialize concurrent producers according to the sink API. Inspect `tryEmitNext` results: `FAIL_NON_SERIALIZED` means contention, `FAIL_OVERFLOW` means a capacity/demand policy failure, and cancelled/terminated/no-subscriber cases need distinct handling. Never ignore all failures, spin indefinitely, or blindly retry side effects.
-6. On terminal source failure, decide whether to terminate that subscriber or reconnect with bounded backoff and a reconciliation/resume step. Retrying a publisher may install duplicate listeners or replay stale values; a terminated shared sink does not recover by emitting again.
-7. Release registrations, timers, and per-subscriber state on completion, error, and cancellation. Do not let cleanup exceptions escape dropped-signal hooks or mask the original failure; record cleanup failure safely once.
-
-Lifecycle fragment; `watches.open` is an application adapter that must provide a bounded stream, atomically manage snapshot/watch registration if promised, and roll back partial registration on failure:
-
-```java
-return Flux.defer(() -> {
-    var registration = watches.open(linkId);
-    return registration.events()
-            .map(mapper::toGql)
-            .doFinally(registration::closeSafely);
-});
-```
-
-Here `closeSafely(SignalType)` is an application method that performs idempotent, non-throwing listener removal, including cancellation. For asynchronous cleanup use an established `usingWhen`/resource-lifecycle adapter instead of fire-and-forget work in `doFinally`. Tests must prove cleanup, not merely assert that this operator appears in code.
-
-## Snapshot and confirmation races
-
-**Snapshot plus watch:** `readSnapshot().concatWith(watch())` can lose an update between the read and listener registration. Register and capture the snapshot under the same synchronization/version boundary, or register first, buffer boundedly, capture a revisioned snapshot, and discard/deduplicate events already covered by it. Emit immutable snapshots so later mutation cannot rewrite previously published state. Test an update precisely inside the read/register window.
-
-**One-shot confirmation:** construct and activate the confirmation listener before dispatching a command that can complete immediately. Creating a lazy Flux is not enough: `sendCommand().then(awaitConfirmation())` can subscribe too late. Establish the watch, correlate by command ID or post-command generation/revision, dispatch, then await the target predicate with timeout and cleanup. An old replayed value already matching the target does not prove this command succeeded. Distinguish an intentional idempotent no-op from fresh confirmation, and avoid satisfying one request with another request's update. On timeout, report the documented unknown/failed outcome rather than claiming the device rolled back.
+- Bound every growing collection: validate page/count arguments and enforce a server maximum.
+- Cursors are opaque, bound to the original filter/resource, and rejected with `BAD_REQUEST` when malformed or foreign. Order by a stable key with a unique tie-breaker.
+- Avoid N+1 nested loads (including remote calls): `@BatchMapping` for simple associations, `BatchLoaderRegistry`/`DataLoader` for explicit keys or context. Keep loader caches per request, enforce access in batch loads, and cap batch sizes.
 
 ## Authorization and transport security
 
-Classify every operation and sensitive nested field as **public**, **authenticated**, **authority-protected**, and/or **resource-owned**. Public must be explicit, not the accidental absence of an annotation. Standard imports are `org.springframework.security.access.prepost.PreAuthorize` and `org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity`; activate method security on configuration for the imperative examples above. Reactive method security requires its appropriate configuration and reactive security context; a Flux return alone does not choose the application's security model.
+Every operation declares exactly one policy: a permission annotation, `@PreAuthorize("isAuthenticated()")`, or membership in an explicit public-operations allowlist. Fail fast when one is missing: a `SmartInitializingSingleton` scans `@Controller` beans (via `AopUtils.getTargetClass`) for mapping annotations and aborts startup on violations, backed by a unit test over the same inspector.
 
-- `@PreAuthorize("isAuthenticated()")` checks authentication; `hasAuthority('link:read')`/`hasAuthority('link:write')` check granted authorities, not ownership. The service must additionally verify the resource belongs to the caller's authorized tenant/scope before reading, watching, or commanding it.
-- Secure the shared service entry point when REST, jobs, or other controllers can call it. Spring proxy self-invocation bypasses proxy advice; test the actual bean/call path. Preserve checks before side effects, not after a command has been sent.
-- `@RequiresPermission` is not a standard Spring annotation. Use it only if the project defines and tests its actual enforcement; do not invent a permission annotation or depend on reflection scanning alone.
-- An all-protected HTTP GraphQL endpoint can require authentication at the transport. If public and protected fields share an endpoint, narrowly allow that endpoint through the transport as needed while enforcing field/service authorization during real execution. Retain restrictive rules for unrelated routes; never make global `permitAll` the template.
-- Do not authorize by searching query text for field names or `mutation`. Aliases, fragments, directives, multiple operations, `operationName`, and mixed public/protected fields require parsed execution and actual resolver/service checks. An AST policy may supplement those checks, not replace them with substring matching.
-- HTTP and WebSocket authentication are separate integration paths. Validate the handshake/connection-init mechanism actually used, propagate its principal into each execution and asynchronous continuation, and never trust a client-supplied user/tenant ID as identity. Browser WebSockets cannot universally send arbitrary handshake headers.
-- Define subscription lifetime security: token expiry, logout, revocation, authority changes, and ownership loss must trigger revalidation/termination according to policy. A connection-time check alone does not enforce later revocation. Test cancellation and listener cleanup when access is withdrawn.
-- Restrict HTTP CORS and WebSocket origins independently to intended origins. Cookie/session authentication needs CSRF protections, including mutations; explicit bearer-only policies differ (see [REST security](rest-api-patterns.md#security-boundaries)). Neither wildcard origins nor globally disabled CSRF is a safe default.
-- Apply introspection/GraphiQL exposure, document size, depth/complexity, aliases, timeouts, rate/concurrency limits, and subscription quotas proportionally to exposure. Reuse existing gateway/security/GraphQL Java instrumentation; inspect available APIs before adding dependencies. Disabling introspection does not provide authorization or bound query cost.
+Express domain permissions as a meta-annotation over `@PreAuthorize`:
+
+```java
+@Target(ElementType.METHOD)
+@Retention(RetentionPolicy.RUNTIME)
+@PreAuthorize("hasAuthority(T(com.example.auth.Permission).fromName('{value}').authority())")
+public @interface RequiresPermission {
+    String value();
+}
+```
+
+- `{value}` templating needs Spring Security's annotation-template support (`AnnotationTemplateExpressionDefaults`, 6.4+); confirm your version enables it and prove allow and deny in a slice test. Validate permission names at startup, not on first call.
+- Enable `@EnableMethodSecurity` in the security configuration. Annotations on directly constructed objects or self-invocations are not enforced.
+- An authority does not prove ownership. The service checks the caller's scope before reading, watching, or commanding a resource.
+- Keep the HTTP chain restrictive: enumerate public routes, restrict CORS to intended origins. A global `permitAll` with wildcard CORS is not a template, even when method security guards every field. CSRF rules: see [REST security](rest-api-patterns.md#security-boundaries).
+- Do not authorize by scanning document text or field names; aliases, fragments, and mixed public/protected operations defeat it. Field/method checks during execution are the real enforcement.
+- Limit introspection exposure, document size, depth/complexity, and rate proportionally to exposure. Disabling introspection is not authorization.
 
 ## Errors and verification
 
-Use composable known-error resolvers and safe stable `extensions.code`; leave unknown exceptions unresolved for later resolvers/framework fallback. Data fetching and subscription publisher failures are different phases; see [Exception Handling](exception-handling.md#graphql-error-phases). Do not expose arbitrary exception messages or claim Bean Validation always produces a predefined GraphQL error shape.
+Errors use ordered `DataFetcherExceptionResolver`s and a stable `extensions.code`; see [Exception Handling](exception-handling.md#graphql-error-phases).
 
-Before delivery, verify:
+Test each controller with a slice:
 
-- Schema loads and all fields, arguments, enums, scalars, and nullability map correctly; test omitted/null/value inputs and nested validation.
-- `GraphQlTester` covers query/mutation data, partial errors and non-null bubbling; async failures retain their causes and safe codes.
-- Real HTTP/WebSocket tests cover anonymous, wrong authority, wrong owner, mixed public/protected operations, aliases/fragments, selected `operationName`, expiry/revocation, and principal propagation. Direct controller calls cannot prove method security.
-- Nested collections stay bounded and batching reduces actual I/O rather than just changing annotations.
-- Reactor tests cover late subscribers, no demand/slow consumers, overflow, concurrent emissions, source failure, fresh confirmation, races, timeout, cancellation, and listener counts returning to baseline.
-- Mock command completion is not reported as transport/hardware verification. See [Testing](testing.md) and [Complete Examples](complete-examples.md).
+- `@GraphQlTest(OrderController.class)` plus `@Import` of the scalar config, the exception resolvers it relies on, and a nested `@TestConfiguration @EnableMethodSecurity`; `@MockitoBean` the service.
+- Set `SecurityContextHolder` per test with a `UsernamePasswordAuthenticationToken` and `SimpleGrantedAuthority`; clear it in `@AfterEach`.
+- Cover: allowed permission, wrong permission, unauthenticated, invalid input → `BAD_REQUEST`, internal failure → sanitized error with code, nullability and omitted/null inputs.
+- One `*IT` per feature: real login, then the happy path over HTTP (subscriptions over WebSocket).
+- Batching tests prove reduced I/O, not just the annotation. See [Testing](testing.md).
 
-## References
 
-Consult the documentation matching the resolved versions:
+## Reactive
 
-- [Spring GraphQL annotated controllers](https://docs.spring.io/spring-graphql/reference/controllers.html): binding, `ArgumentValue`, validation, batch mappings.
-- [Spring GraphQL execution](https://docs.spring.io/spring-graphql/reference/request-execution.html): completion stages, batching, error phases, subscription ordering.
-- [Spring GraphQL security](https://docs.spring.io/spring-graphql/reference/security.html) and [Spring Security method security](https://docs.spring.io/spring-security/reference/servlet/authorization/method-security.html).
-- [Reactor sinks](https://projectreactor.io/docs/core/release/reference/coreFeatures/sinks.html): demand, concurrency, and emission results.
+Applies when services return `Mono`/`Flux` and always for subscriptions, which Spring GraphQL requires to return a Reactive Streams `Publisher`.
+
+- Controllers return the service's `Mono<T>`/`Flux<T>` mapped with `.map(mapper::toGql)`. Never call `block()`, `subscribe()`, or `toFuture().join()` in a controller or service.
+- Create failures lazily: `Mono.error(() -> new XxxException(...))`, and wrap side-effecting service bodies in `Mono.defer`.
+
+### Subscription contract
+
+```java
+@SubscriptionMapping
+@RequiresPermission("ORDER_VIEW")
+public Flux<OrderGql> order(@Argument String orderId) {
+    return orderService.observeOrder(orderId).map(orderMapper::toGql);
+}
+
+@QueryMapping("order")
+@RequiresPermission("ORDER_VIEW")
+public Mono<OrderGql> orderQuery(@Argument String orderId) {
+    return order(orderId).next()
+            .timeout(QUERY_TIMEOUT)
+            .switchIfEmpty(Mono.error(() -> new SnapshotUnavailableException("order")));
+}
+```
+
+- When a query and subscription expose the same state, derive the query from the stream as above: first value, a shared timeout constant, and a typed error when the stream completes empty.
+- The service decides and documents: scope (per resource/client; never broadcast another caller's state), initial value (current snapshot + updates, or updates only), ordering, loss on slow consumers, reconnect behavior (client re-reads current state), and termination when the resource disappears.
+- `replay().latest()` gives late subscribers the current state; it is not a durable log or proof of fresh command confirmation.
+
+### Demand, emissions, and cleanup
+
+- Per-resource sinks live in a `ConcurrentHashMap<String, Sinks.Many<T>>` populated with `computeIfAbsent`. Removing the resource removes the sink and calls `tryEmitComplete()` so subscribers end.
+- Choose the sink deliberately: `multicast().directBestEffort()` for live observations where slow subscribers may miss values (document it); `replay().latest()` for current-state streams; a per-subscriber `unicast()` bridge only with a bounded queue (`onBackpressureBuffer(Queues.<T>get(256).get())`). Never use an unbounded buffer as the production default.
+- Serialize concurrent producers (synchronize on the sink around `tryEmitNext`, or emit from one thread). Inspect `EmitResult`: treat `FAIL_ZERO_SUBSCRIBER`/`FAIL_OVERFLOW` as expected only for best-effort streams, ignore `FAIL_CANCELLED`, otherwise `orThrow()`. Do not spin unbounded on `FAIL_NON_SERIALIZED`.
+- Allocate per-subscriber listeners inside `Flux.defer`; release them in `doFinally`, which must log and never throw. Use `usingWhen` for asynchronous cleanup.
+- Wrap blocking calls with `Mono.fromCallable(...).subscribeOn(Schedulers.boundedElastic())`; use `publishOn(boundedElastic())` before blocking work in a stream. Never block a Netty/event-loop or sink-emitting thread.
+- Bound retries/reconnects (`Retry.backoff(...)` with max backoff) and reconcile state after reconnect; retrying a publisher can re-install listeners.
+
+### Snapshot and confirmation races
+
+- **Snapshot plus updates:** reading the current value and then subscribing to the sink (`updates.startWith(current)` with `current` read first) loses an update in between. Subscribe first and deduplicate by revision, read under the same lock as `save`, or keep the current value in a `replay().latest()` sink.
+- **Command confirmation:** register the watch before dispatching the command, correlate by request ID or revision, then await the target with a timeout. A replayed old value matching the target does not prove this command succeeded; report the unknown outcome on timeout.
+
+### WebSocket authentication
+
+- Authenticate in `WebSocketGraphQlInterceptor.handleConnectionInitialization` from the `connection_init` payload using the same token service as HTTP; reject with `BadCredentialsException`. Store the `Authentication` in session attributes.
+- In `intercept`, propagate it with `chain.next(request).contextWrite(ctx -> ctx.put(SecurityContext.class.getName(), new SecurityContextImpl(auth)))` so method security sees it; clear the attribute in `handleConnectionClosed`.
+- A connection-time check does not enforce later expiry, logout, or permission changes; define revalidation/termination policy or document the limit.
+
+### Testing
+
+- `StepVerifier` with a bounded `.verify(VERIFY_TIMEOUT)`; `GraphQlTester.executeSubscription().toFlux()` for subscriptions.
+- Prove laziness (no source call before subscribe), cleanup on cancel (`TestPublisher.assertCancelled()`, listener count back to baseline), concurrent emissions, and empty-stream query errors.

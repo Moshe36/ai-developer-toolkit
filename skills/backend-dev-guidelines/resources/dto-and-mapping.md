@@ -1,10 +1,11 @@
 # DTO and Mapping Patterns
 
-Choose representations by their contract and state semantics, not by transport stereotypes. REST does not require mutable beans, and a domain object does not automatically need `@Data`.
+Choose representations by contract and state semantics. Default to records; MapStruct for repeated/nested conversions; strict unmapped-target checks everywhere.
 
 ## Table of Contents
 
 - [Decide where a representation boundary exists](#decide-where-a-representation-boundary-exists)
+- [Naming and package layout](#naming-and-package-layout)
 - [Records, mutable classes, and collection ownership](#records-mutable-classes-and-collection-ownership)
 - [Input validation and serialization](#input-validation-and-serialization)
 - [Choose manual mapping or MapStruct](#choose-manual-mapping-or-mapstruct)
@@ -14,59 +15,64 @@ Choose representations by their contract and state semantics, not by transport s
 - [Nulls and defaults](#nulls-and-defaults)
 - [Partial updates](#partial-updates)
 - [Mapping verification](#mapping-verification)
+- [Reactive](#reactive)
 
 ## Decide where a representation boundary exists
 
-A DTO is a contract, not a mandatory extra class for each application layer. Introduce a separate representation when it protects a meaningful difference:
+A DTO is a contract, not a mandatory class per layer. Separate representations only where a real difference exists:
 
 | Boundary | Reasons for separation |
 |---|---|
 | Request → use case | Writable fields, validation, caller-independent command semantics |
 | Domain → public output | Sensitive/internal fields, stable versioning, flattened or computed view |
-| External protocol → domain | Wire names, units, foreign enums, malformed or missing data |
+| External protocol → domain | Wire names, units, foreign enums/codes, malformed or missing data |
 | Persistence → domain/output | Lazy proxies, persistence lifecycle, query-specific projection |
 
-GraphQL and REST are parallel adapters, not a chain through which a model must pass. They can share a safe record when fields, nullability, validation, exposure, and evolution are intentionally identical. Split them when their contracts diverge. Do not copy every enum or DTO just to add a transport suffix.
+GraphQL and REST are parallel adapters, not a chain. Share one safe record only when fields, nullability, validation and exposure are intentionally identical. Do not copy an enum or DTO just to add a transport suffix.
 
-Follow existing naming: `*Gql`, `*Dto`, `*Request`, `*Input`, `*Command`, and `*Snapshot` are useful when they convey an actual role. Locate types in the owning feature; subdivide `dto/` by transport/external system only when that makes navigation clearer.
+Keep desired and observed values distinct: mapping a command into an observed snapshot falsely claims the remote change succeeded. Mapping must not grant permissions, generate identities as a hidden side effect, or swallow a protocol rejection. See [core-patterns.md](core-patterns.md).
 
-Keep desired and observed values distinct. Mapping a command into an observed snapshot would falsely claim that a remote change succeeded. Mapping also must not grant permissions, generate a domain identity as a hidden side effect, or discard a protocol rejection. See [core-patterns.md](core-patterns.md).
+## Naming and package layout
+
+- Put types in the owning feature: `feature/<name>/dto` (wire/transport contracts), `feature/<name>/model` (domain state, enums), `feature/<name>/mapper`. Subdivide `dto/` by sub-area (`dto/network`, `dto/telemetry`) only when it aids navigation.
+- Suffix by role: `*Gql` (GraphQL output type), `*InputDto`/`*Input` (GraphQL/REST input), `*Response` (body read from an external API), `*Request` (body sent to an external API or REST request), `*Dto` (other wire shapes). Domain models carry no suffix.
+- Follow the project's type prefixes where established (e.g. `E`-prefixed enums, `I`-prefixed listener/SPI interfaces). Do not introduce them into a project that lacks them.
+- Put a class-level constraint and its validator next to the DTO they validate.
 
 ## Records, mutable classes, and collection ownership
 
-Prefer records for snapshots, value objects, input/output DTOs, and projections where value equality and fixed components fit. Records provide accessors, a canonical constructor, equality/hash code, and `toString`; no Lombok is needed.
-
-Complete record example; each string is immutable:
+Make DTOs, domain snapshots, value objects and projections records. Put domain-meaningful predicates and factories on the record instead of repeating raw expressions at call sites:
 
 ```java
-import java.util.List;
-import java.util.Objects;
+@Builder
+public record Order(
+        @NonNull String orderId,
+        String customerId,
+        List<String> lineIds,
+        @With OrderStatus status) {
 
-public record DeviceSnapshot(String id, List<String> interfaceNames) {
-    public DeviceSnapshot {
-        Objects.requireNonNull(id, "id");
-        interfaceNames = List.copyOf(interfaceNames);
+    public Order {
+        lineIds = List.copyOf(lineIds);
+    }
+
+    public static Order empty(String orderId) {
+        return new Order(orderId, null, List.of(), OrderStatus.UNKNOWN);
+    }
+
+    public boolean belongsTo(String customerId) {
+        return Objects.equals(this.customerId, customerId);
     }
 }
 ```
 
-Records are **shallowly immutable**. A final list reference does not freeze its list or its elements. `List.copyOf` takes an unmodifiable snapshot of the collection structure and rejects null collections/elements; it does not deep-copy elements. Choose that null policy intentionally. `Collections.unmodifiableList(source)` alone is a view and still reflects changes through `source`.
-
-For `List<MutableChild>`, copy/convert the children into immutable values or document controlled ownership. Arrays need copying on input **and** access; record-generated equality for array components uses array reference equality, not content equality. A record's hash can also change when a mutable component changes, making it unsuitable as a hash key without stronger ownership.
-
-Use a regular class when it owns transitions, must work with a verified framework constraint, or has lifecycle/identity semantics rather than value semantics. Keep mutation behind named domain methods. Selective getters/setters are preferable to an automatic `@Data` bundle. Ordinary JPA entities are classes, while records work well as their DTOs/projections. See [lombok-guide.md](lombok-guide.md).
-
-Generated record `toString` includes components. Credentials and tokens need explicit redaction or a deliberate non-record type; records are not automatically safe to log.
+- Records are **shallowly immutable**. Copy collection components with `List.copyOf`/`Map.copyOf` in the compact constructor (rejects null containers/elements — choose that policy deliberately) and copy every collection component, not just some. `Collections.unmodifiableList(source)` is only a view.
+- Mutable element types and arrays break immutability and record equality (arrays compare by reference). Convert them to immutable values.
+- Use a class only for owned lifecycle/identity, transitions behind named methods, or a verified framework constraint (e.g. JPA entities). Never default to `@Data`. See [lombok-guide.md](lombok-guide.md).
+- Record `toString` prints every component. Secret-bearing types need explicit redaction; never log whole credential/config records.
 
 ## Input validation and serialization
 
-Input record example; `DeviceMode` is an existing domain/API enum:
-
 ```java
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Size;
-
 public record SetModeRequest(
         @NotBlank String deviceId,
         @NotNull DeviceMode mode,
@@ -74,125 +80,110 @@ public record SetModeRequest(
 }
 ```
 
-`@NotBlank` applies to character sequences, not enums; use `@NotNull` for required enum/object values. Many constraints, including `@Size`, accept null, so combine them with a requiredness constraint when necessary. Use `@Valid` for nested object validation and container-element constraints for collection members.
-
-Annotations do not validate arbitrary `new SetModeRequest(...)` calls. Verify the REST/GraphQL binding and validation path, including nested input, and keep non-negotiable business invariants in the domain/service boundary. Do not rely on controller-only validation for jobs or internal callers. See [validation-and-caching.md](validation-and-caching.md), [graphql-patterns.md](graphql-patterns.md), and [rest-api-patterns.md](rest-api-patterns.md).
-
-**Boot 3 / Boot 4 compatibility:** supported Jackson versions can deserialize records through their canonical constructors; REST DTOs do not inherently need setters or a no-argument constructor. Boot 3 normally integrates Jackson 2; Boot 4 defaults to Jackson 3 integration, while applications may retain Jackson 2 dependencies or explicit mappers. Inspect the resolved dependencies and the serializer actually used by each boundary. Jackson 3 databind types use `tools.jackson.databind`, whereas Jackson 2 uses `com.fasterxml.jackson.databind`; do not mechanically change all annotation imports.
-
-Use explicit wire-name annotations only when the contract differs from Java naming, and test with the project's configured mapper rather than a new unconfigured one. Verify absent/null values, unknown fields/enums, date/time formats, numeric ranges, and error responses. Serialization annotations do not configure Spring property binding; configuration records are covered in [configuration.md](configuration.md).
+- `@NotBlank` is for strings; use `@NotNull` for enums/objects. Most constraints (e.g. `@Size`) accept null. Use `@Valid` for nested objects. Details: [validation-and-caching.md](validation-and-caching.md#constraint-types-and-nullability).
+- Annotations do not run on `new Record(...)`. Keep non-negotiable invariants in the compact constructor or the service boundary, not only in controller validation.
+- Jackson deserializes records via the canonical constructor; no setters or no-arg constructor needed. Boot 4 defaults to Jackson 3 (`tools.jackson.databind`), Boot 3 to Jackson 2 (`com.fasterxml.jackson.databind`); annotations stay in `com.fasterxml.jackson.annotation` in both. Check the resolved mapper before changing imports.
+- For outbound partial request bodies, annotate the record `@JsonInclude(JsonInclude.Include.NON_NULL)` so unset components are omitted rather than sent as explicit nulls.
+- Add `@JsonProperty` only when the wire name differs. Test with the application's configured mapper, not a fresh `new ObjectMapper()`.
 
 ## Choose manual mapping or MapStruct
 
-An explicit constructor mapping is appropriate for a few straightforward fields. It is not a code smell simply because MapStruct exists. Use established MapStruct infrastructure for repeated, nested, or evolving mappings where generated compile-time checks add value.
-
-Keep mappers deterministic and side-effect-free. Construct identities and enforce transitions in named domain methods, not Java expression strings hidden in annotations. A complicated mapper often means the conversion is actually a domain operation.
-
-Inspect the existing mapper policy and processor configuration before adding another one. Finding a mapper annotation or generated file does not prove a clean build will regenerate and compile it.
+- A few straightforward fields: a constructor call or a static factory is fine.
+- Repeated, nested, multi-source or evolving mappings: a MapStruct mapper in `feature/<name>/mapper`.
+- Keep mappers deterministic, side-effect-free and I/O-free. A complicated mapper usually means the conversion is a domain operation; move it to the domain/service.
 
 ## Annotation processor setup
 
-`org.mapstruct:mapstruct` supplies annotations; `mapstruct-processor` generates implementations. Use the [shared processor setup](configuration.md#dependency-and-processor-configuration) for version alignment, Lombok binding, and Maven configuration. For Gradle, use `annotationProcessor` and `testAnnotationProcessor` where needed. Verify a clean command-line build regenerates implementations and compiles consumers; IDE-generated classes can hide missing processor configuration.
+Use the [shared processor setup](configuration.md#dependency-and-processor-configuration): `mapstruct-processor`, `lombok`, and `lombok-mapstruct-binding` on the compiler's annotation-processor path (main and test). Set the unmapped-target policy globally as a compiler argument so no mapper can forget it:
+
+```xml
+<compilerArgs>
+    <arg>-Amapstruct.unmappedTargetPolicy=ERROR</arg>
+</compilerArgs>
+```
+
+Verify with a clean command-line build; IDE-generated classes can hide missing processor configuration.
 
 ## Strict MapStruct mappings
 
-Fragment; `DeviceSnapshot` and `DeviceView` are feature types with the indicated source/target properties:
-
 ```java
-import org.mapstruct.Mapper;
-import org.mapstruct.Mapping;
-import org.mapstruct.MappingConstants;
-import org.mapstruct.ReportingPolicy;
+@Mapper(componentModel = MappingConstants.ComponentModel.SPRING)
+public interface OrderMapper {
 
-@Mapper(
-        componentModel = MappingConstants.ComponentModel.SPRING,
-        unmappedTargetPolicy = ReportingPolicy.ERROR)
-public interface DeviceMapper {
-    @Mapping(source = "id", target = "deviceId")
-    DeviceView toView(DeviceSnapshot snapshot);
+    @Mapping(target = "status", ignore = true)
+    @Mapping(target = "lineIds", source = "response.lines")
+    Order toOrder(String orderId, OrderResponse response);
+
+    @Mapping(target = "orderStatus", source = "status")
+    OrderGql toGql(Order order);
+
+    default OrderLineGql toLineGql(OrderLine line) {
+        return new OrderLineGql(line.id(), line.quantity());
+    }
 }
 ```
 
-Record components are valid mapping properties. Use `@Mapping` for renamed/nested properties; matching compatible names map automatically. If a target is intentionally not populated, use a specific `ignore = true` and explain the ownership when it is not evident. Prefer a shared existing `@MapperConfig` for policy consistency.
-
-Strict targets catch forgotten destination properties, not all security problems: same-name sensitive fields can map automatically, and unused source properties are a separate policy. For restricted outputs, define an output type that contains only permitted fields. An explicit `@BeanMapping(ignoreByDefault = true)` allowlist can help a sensitive projection, but it also means newly added targets will not trigger the usual unmapped-target warning/error; review and test that tradeoff.
-
-Use constructor injection for generated mappers that depend on other mappers, according to the existing `InjectionStrategy`/mapper config. Ensure component scanning includes generated Spring beans. Do not mix `Mappers.getMapper` instances with injected Spring mapper graphs that need collaborators.
+- One interface per feature, `componentModel = SPRING`, injected by constructor. With the global `ERROR` policy, every unpopulated target needs an explicit `ignore = true` (with the reason obvious or commented — e.g. filled later by a service).
+- Use multi-source methods (`toOrder(String orderId, OrderResponse response)`) to add identity/context from the caller instead of post-mapping mutation.
+- Prefer a typed `default` method (picked automatically by source/target type) or a `@Named` method over `expression = "java(...)"`. Expression strings are not refactor-safe or compile-checked until generation; use them only when nothing else works.
+- Strict targets do not protect against same-name sensitive fields. Restricted outputs get an output type containing only permitted fields.
+- If a mapper `uses` other mappers, keep the Spring component model and constructor injection; do not mix in `Mappers.getMapper` at runtime.
 
 ## Nested, collection, and enum mappings
 
-- Declare an element mapping for nested values and collections when the conversion is not already unambiguous. Generated list/set methods reuse it; output collection mutability still needs an explicit contract.
-- Use `uses = ChildMapper.class` for coherent, one-way mapper dependencies. Break cycles by using a bounded projection or reference ID, not recursive full object graphs.
-- Map enums explicitly when wire values differ. Compile-time enum coverage helps, but external strings and unknown values need deliberate validation/fallback behavior. Never silently map an unknown security/state enum to a permissive default.
-- Use `@Named` from **`org.mapstruct.Named`**, not a dependency-injection annotation, with `qualifiedByName` to select a conversion. Prefer a typed qualifier when the project already uses one.
-- Use `constant` for an intentional literal target value and `defaultValue` for a null source-property fallback; they are not domain initialization rules.
-
-Named conversion fragment for a mapper whose source property is `Duration` and target property is a millisecond count:
+- Declare element mappings (`toLineGql`) and let MapStruct generate list/set methods.
+- Use `uses = ChildMapper.class` for one-way dependencies; break cycles with IDs or bounded projections.
+- Map external codes to enums through a named factory on the enum (`OrderStatus.fromCode(int)`) that throws on unknown values. Never silently map an unknown security/state value to a permissive default.
+- `@Named` must be `org.mapstruct.Named`; reference it with `qualifiedByName`.
 
 ```java
-import java.time.Duration;
-import org.mapstruct.Named;
+@Mapping(target = "timeoutMillis", source = "timeout", qualifiedByName = "toMillis")
+JobGql toGql(Job job);
 
-@Named("toTimeoutMillis")
-default long toTimeoutMillis(Duration timeout) {
+@Named("toMillis")
+default long toMillis(Duration timeout) {
     return timeout.toMillis();
 }
 ```
 
-Reference it with `qualifiedByName = "toTimeoutMillis"`. The boundary must reject null/invalid durations if the target requires a value; MapStruct null-check strategy and custom-method invocation must be verified in generated code. Do not rely on an expression string to supply those rules. Keep unit conversion separate from domain timeout policy.
-
 ## Nulls and defaults
 
-By default, a generated single-source bean mapping returns **null for a null source**, not a `NullPointerException`. Iterable mappings normally return null for a null collection source too. Custom methods, expressions, multi-source mappings, builders, and configured strategies can change this behavior; inspect generated code and test the actual contract.
-
-Distinguish these policies:
+A generated mapping returns null for a null source; iterable mappings return null for a null collection. Custom methods, expressions and multi-source methods can differ — inspect generated code.
 
 | Mechanism | Controls |
 |---|---|
-| `NullValueMappingStrategy` | Mapping result when the source argument is null |
-| `NullValuePropertyMappingStrategy` | Null/absent source-property handling in update mappings |
-| `NullValueCheckStrategy` | Generated checks around source-property reads/conversions |
-| `defaultValue` | Fallback for a mapped null source property, with conversion if needed |
+| `NullValueMappingStrategy` | Result when the source argument is null |
+| `NullValuePropertyMappingStrategy` | Null source-property handling in update mappings |
+| `NullValueCheckStrategy` | Generated null checks around property reads |
+| `defaultValue` / `defaultExpression` | Fallback for a null source property |
 
-Returning an empty collection can be useful for a non-null API contract, but normalizing null to empty destroys a distinction if the domain uses null for unknown/unobserved data. Apply defaults at the layer that owns their meaning. A mapper returning null does not make an invalid null response compatible with a GraphQL non-null schema or a REST contract.
+- Use `defaultExpression = "java(List.of())"` (with `imports = List.class`) when the output contract is a non-null list. Do not normalize null to empty when null means "unknown/not observed".
+- Do not hide domain defaults (e.g. a default volume or limit) in `defaultValue`; put them in a named constant/factory in the owning model.
+- Custom `default` methods must handle null input explicitly (`activity == null ? null : ...`).
 
 ## Partial updates
 
-Define the update protocol before choosing annotations. These are different operations:
+Decide the protocol first: full replace, patch (absent = unchanged, null = clear), or domain transition (may need authorization/confirmation).
 
-1. Replace all writable fields; omitted values follow the replacement contract.
-2. Patch selected fields; absent means leave unchanged, explicit null may mean clear.
-3. Execute a domain transition; changing a property can require authorization, validation, or remote confirmation.
-
-Plain nullable record components commonly collapse absent and explicit null during binding. `Optional` alone is not a universal tri-state JSON input solution. Use the existing presence-aware binding/patch representation; Spring GraphQL's `ArgumentValue<T>`, where supported, can preserve omitted versus explicit-null arguments. Verify nested behavior with real transport tests rather than assuming it.
-
-For a contract where **null deliberately means no change**, an update mapping may use:
-
-```java
-import org.mapstruct.BeanMapping;
-import org.mapstruct.Mapping;
-import org.mapstruct.MappingTarget;
-import org.mapstruct.NullValuePropertyMappingStrategy;
-
-@BeanMapping(nullValuePropertyMappingStrategy = NullValuePropertyMappingStrategy.IGNORE)
-@Mapping(target = "id", ignore = true)
-void applyNonNullFields(UpdateLabelInput input, @MappingTarget MutableLabel target);
-```
-
-Fragment inside a mapper; feature types and other target-property mappings are omitted. `IGNORE` does not allow an explicit null to clear a field and does not create presence tracking. Collection update behavior also depends on accessors and collection strategy; verify replacement versus merge rather than assuming either.
-
-An immutable record cannot be updated through setters; construct a validated replacement or call a domain factory. For invariant-bearing mutable objects, apply named domain methods instead of bulk setter mapping. Never let a patch overwrite identity, ownership, permissions, server timestamps, or confirmed state from untrusted input. Validate the resulting aggregate, not just each patch field independently.
+- Plain nullable components collapse absent and null. Use the existing presence-aware representation (Spring GraphQL `ArgumentValue<T>` where supported).
+- For immutable records, build a replacement: `@With` for one component (`order.withStatus(confirmed)`), or a named method copying several (`withLinesOf(other)`). See [lombok-guide.md](lombok-guide.md).
+- For mutable targets where null deliberately means "no change", `@BeanMapping(nullValuePropertyMappingStrategy = IGNORE)` with `@MappingTarget`; it cannot clear a field.
+- Never let a patch overwrite identity, ownership, permissions, server timestamps or confirmed state. Validate the resulting object.
 
 ## Mapping verification
 
-Use the real configured serializer and generated mapper implementation for the relevant tests:
+- Unit-test each mapper with `Mappers.getMapper(XMapper.class)` (no Spring context) when it has no injected collaborators.
+- Assert the whole result with record equality (`assertThat(mapper.toOrder(...)).isEqualTo(new Order(...))`), not field by field.
+- Cover null sources/nested nulls, empty collections, renamed fields, units, every enum code and the unknown-code failure.
+- Skip tests for trivial field-by-field mappers with no logic; test the ones with conversions, defaults, qualifiers or multi-source logic. See [testing.md](testing.md).
+- Exercise real REST/GraphQL binding for omitted vs null and field exposure.
 
-- Compile with strict target checks and inspect representative generated sources after processor/config changes.
-- Verify null sources, null/empty collections, nested nulls, renamed fields, units, enum coverage, and unknown external values.
-- Test that later mutation of input collections/elements cannot alter an allegedly immutable output.
-- Exercise actual REST/GraphQL binding, validation, response field exposure, and omitted/null distinctions.
-- Confirm updates cannot alter protected fields and preserve domain invariants.
-- Test cycles and large graphs for bounded output rather than relying on recursive mapping.
-- Keep focused one-way contract assertions; a round-trip alone can hide a symmetric mapping mistake.
+## Reactive
 
-See [testing.md](testing.md) for test organization and [complete-examples.md](complete-examples.md) for integrated examples. Source inspection and a declared processor version are not substitutes for compilation or contract tests in the target application.
+Applies only when the project uses Reactor/WebFlux.
+
+- Emit records only. Values shared across subscribers or replayed by sinks must be immutable; a mutable DTO in a multicast stream is a data race.
+- Record equality is the change-detection contract: `distinctUntilChanged()` and "publish only if `!saved.equals(previous)`" depend on correct `equals`, so keep components value-typed (copied lists, no arrays).
+- Call mappers synchronously inside operators (`.map(orderMapper::toGql)`). Never put I/O, `block()` or subscriptions in a mapper.
+- Bridge optional lookups with `Mono.justOrEmpty(optional)`, not `Mono.just(optional.get())`.
+- Update immutable state in a stream with `@With`/named copy methods (`.map(o -> o.withStatus(s))`), never by mutating the emitted object.
