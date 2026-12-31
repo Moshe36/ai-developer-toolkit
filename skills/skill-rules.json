@@ -75,6 +75,25 @@
                 ]
             }
         },
+        "backend-pr-review": {
+            "type": "domain",
+            "enforcement": "suggest",
+            "priority": "high",
+            "description": "Review a backend Azure DevOps PR against team conventions and BNET business rules, post short comments",
+            "promptTriggers": {
+                "keywords": [
+                    "review pr",
+                    "review this pr",
+                    "pull request review",
+                    "backend-pr-review"
+                ],
+                "intentPatterns": [
+                    "review.*(pr|pull request|pullrequest)",
+                    "(pr|pull request)\\s*#?\\d+",
+                    "azuredevops.*pullrequest"
+                ]
+            }
+        },
         "frontend-dev-guidelines": {
             "type": "domain",
             "enforcement": "suggest",

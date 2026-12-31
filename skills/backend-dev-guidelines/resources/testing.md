@@ -1,346 +1,400 @@
 # Backend Testing
 
-Test a behavior at the cheapest boundary that can prove it, then add integration coverage for wiring, security, concurrency, and actual transports. A green mocked service test cannot prove a proxy, schema, socket, transaction, or authentication interceptor works.
+Test **behavior through public entry points**, at the cheapest level that proves it. Every test is bounded in time and always passes on correct code. **Over-testing is a defect:** a test that cannot fail for a real bug is cost with no value.
 
-## Table of Contents
+These rules encode reviewer decisions. Follow them as written; if one seems wrong for a case, raise it in the PR instead of deviating in code. A repository-local testing skill overrides this file. Reactor code: also read [reactive.md](reactive.md#testing).
 
-- [Inspect the test baseline](#inspect-the-test-baseline)
-- [Boot 3 and Boot 4 compatibility](#boot-3-and-boot-4-compatibility)
-- [Plain unit tests](#plain-unit-tests)
-- [Validation, configuration, and proxy tests](#validation-configuration-and-proxy-tests)
-- [REST execution slices](#rest-execution-slices)
-- [GraphQL execution slices and schema contracts](#graphql-execution-slices-and-schema-contracts)
-- [Transport and security integration](#transport-and-security-integration)
-- [Deadlines, ACKs, retries, and cancellation](#deadlines-acks-retries-and-cancellation)
-- [Reactive streams and deterministic coordination](#reactive-streams-and-deterministic-coordination)
-- [UDP and lifecycle tests](#udp-and-lifecycle-tests)
-- [State, caches, and repositories](#state-caches-and-repositories)
-- [Verification commands and honest reporting](#verification-commands-and-honest-reporting)
-- [Skill maintenance evaluations](#skill-maintenance-evaluations)
+Examples omit imports; `VERIFY_TIMEOUT` and data constants are static imports from the feature's `XxxTestData`.
 
 ## Inspect the test baseline
 
-Before writing imports or commands, read the parent/BOM, declared Java release, wrapper, Surefire/Failsafe setup, test engines/starters, compiler processors, existing test fixtures, and production runtime path. Check which JDK Maven actually uses. Determine whether the repository is servlet or reactive, how GraphQL reaches its interceptors, which JSON mapper family is active, and whether repositories are in-memory, file-backed, or database-backed.
+Read the parent/BOM, Java release, wrapper, test starters, Surefire/Failsafe/JaCoCo setup, annotation processors (configured for test sources too), and existing fixtures (`XxxTestData`, `XxxStubs`, `AbstractXxxTest`, `testsupport`).
 
-## Boot 3 and Boot 4 compatibility
+- Surefire runs `*Test`; Failsafe runs `*IT` in `verify`. On JDK 21+ give both the same `argLine`: `@{argLine} -javaagent:${org.mockito:mockito-core:jar}` (exposed by `maven-dependency-plugin:properties`) so Mockito does not self-attach and JaCoCo's agent is kept.
+- A JaCoCo `check` bound to `verify` is the coverage gate; read its rule, do not invent a threshold.
 
-Select imports from the installed version, not an IDE's first suggestion. The Boot 4 modularization moved slice annotations and introduced feature test starters. Common testing support still includes `org.springframework.boot.test.context.SpringBootTest`, `org.springframework.boot.test.context.runner.ApplicationContextRunner`, and `org.springframework.boot.test.context.TestConfiguration`.
+## Boot 3 and Boot 4
 
-| Annotation | Boot 3 import | Boot 4 import |
+Boot 4 moved slice annotations into feature modules. `SpringBootTest`, `ApplicationContextRunner` and `TestConfiguration` stay in `org.springframework.boot.test.context[.runner]`.
+
+| Annotation | Boot 3 | Boot 4 |
 |---|---|---|
-| `WebMvcTest` | `org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest` | `org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest` |
-| `AutoConfigureMockMvc` | `org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc` | `org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc` |
-| `WebFluxTest` | `org.springframework.boot.test.autoconfigure.web.reactive.WebFluxTest` | `org.springframework.boot.webflux.test.autoconfigure.WebFluxTest` |
-| `GraphQlTest` | `org.springframework.boot.test.autoconfigure.graphql.GraphQlTest` | `org.springframework.boot.graphql.test.autoconfigure.GraphQlTest` |
-| `AutoConfigureHttpGraphQlTester` | `org.springframework.boot.test.autoconfigure.graphql.tester.AutoConfigureHttpGraphQlTester` | `org.springframework.boot.graphql.test.autoconfigure.tester.AutoConfigureHttpGraphQlTester` |
-| `RestClientTest` | `org.springframework.boot.test.autoconfigure.web.client.RestClientTest` | `org.springframework.boot.restclient.test.autoconfigure.RestClientTest` |
-| `JdbcTest` | `org.springframework.boot.test.autoconfigure.jdbc.JdbcTest` | `org.springframework.boot.jdbc.test.autoconfigure.JdbcTest` |
-| `DataJpaTest` | `org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest` | `org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest` |
-| `ValidationAutoConfiguration` | `org.springframework.boot.autoconfigure.validation.ValidationAutoConfiguration` | `org.springframework.boot.validation.autoconfigure.ValidationAutoConfiguration` |
+| `WebMvcTest` | `org.springframework.boot.test.autoconfigure.web.servlet` | `org.springframework.boot.webmvc.test.autoconfigure` |
+| `AutoConfigureMockMvc` | `org.springframework.boot.test.autoconfigure.web.servlet` | `org.springframework.boot.webmvc.test.autoconfigure` |
+| `WebFluxTest` | `org.springframework.boot.test.autoconfigure.web.reactive` | `org.springframework.boot.webflux.test.autoconfigure` |
+| `GraphQlTest` | `org.springframework.boot.test.autoconfigure.graphql` | `org.springframework.boot.graphql.test.autoconfigure` |
+| `AutoConfigureHttpGraphQlTester` | `org.springframework.boot.test.autoconfigure.graphql.tester` | `org.springframework.boot.graphql.test.autoconfigure.tester` |
+| `RestClientTest` | `org.springframework.boot.test.autoconfigure.web.client` | `org.springframework.boot.restclient.test.autoconfigure` |
+| `JdbcTest` | `org.springframework.boot.test.autoconfigure.jdbc` | `org.springframework.boot.jdbc.test.autoconfigure` |
+| `DataJpaTest` | `org.springframework.boot.test.autoconfigure.orm.jpa` | `org.springframework.boot.data.jpa.test.autoconfigure` |
+| `ValidationAutoConfiguration` | `org.springframework.boot.autoconfigure.validation` | `org.springframework.boot.validation.autoconfigure` |
 
-| Need | Boot 3 test dependencies | Boot 4 test dependencies |
+| Need | Boot 3 | Boot 4 |
 |---|---|---|
-| General JUnit/Mockito/AssertJ support | `spring-boot-starter-test` | `spring-boot-starter-test` (often supplied transitively by feature test starters) |
-| Servlet MVC slice | general test starter plus installed MVC runtime | `spring-boot-starter-webmvc-test` |
-| WebFlux slice | general test starter plus installed WebFlux runtime | `spring-boot-starter-webflux-test` |
-| GraphQL slice/tester | general test starter + `org.springframework.graphql:spring-graphql-test` | `spring-boot-starter-graphql-test` |
+| MVC slice | `spring-boot-starter-test` + MVC runtime | `spring-boot-starter-webmvc-test` |
+| WebFlux slice | test starter + WebFlux runtime | `spring-boot-starter-webflux-test` |
+| GraphQL slice/tester | test starter + `org.springframework.graphql:spring-graphql-test` | `spring-boot-starter-graphql-test` |
 | Security helpers | `org.springframework.security:spring-security-test` | `spring-boot-starter-security-test` |
-| Validation-focused support | general test starter + validation runtime/provider | `spring-boot-starter-validation-test` and the application's validation runtime/provider |
-| JDBC / JPA slices, only when used | general test starter + installed JDBC / JPA runtime | `spring-boot-starter-jdbc-test` / `spring-boot-starter-data-jpa-test` |
-| Blocking HTTP client slice | general test starter + installed client runtime | `spring-boot-starter-restclient-test` |
-| Reactor assertions | `io.projectreactor:reactor-test` | `io.projectreactor:reactor-test` |
+| Validation | test starter + validation provider | `spring-boot-starter-validation-test` |
+| `RestClient` slice | test starter + client runtime | `spring-boot-starter-restclient-test` |
+| JDBC / JPA (only when used) | test starter + runtime | `spring-boot-starter-jdbc-test` / `-data-jpa-test` |
+| Reactor | `io.projectreactor:reactor-test` | same |
 
-Boot starter coordinates in the table use group `org.springframework.boot`; all test dependencies have test scope. Inspect transitive dependencies before adding redundant starters. A GraphQL test dependency does not alone guarantee the HTTP client/WebSocket implementation required by a transport test is available.
+- `@MockitoBean` (`org.springframework.test.context.bean.override.mockito`) on Boot 3.4+ and 4. `@MockBean` is deprecated in 3.4 and **removed in Boot 4**; Boot ≤3.3 keeps `@MockBean`.
+- Jackson 2 is `com.fasterxml.jackson.databind`; Jackson 3 (Boot 4 default) is `tools.jackson.*`; annotations stay `com.fasterxml.jackson.annotation`. Inspect the wired mapper; do not mechanically rename imports.
 
-Use `org.springframework.test.context.bean.override.mockito.MockitoBean` for Spring-context mock overrides on **Spring Framework 6.2+**, including Boot 3.4+ and Boot 4. Boot's `@MockBean` (`org.springframework.boot.test.mock.mockito.MockBean`) was deprecated in Boot 3.4 and **removed in Boot 4**. Older Boot 3 releases on Framework 6.0/6.1 need their supported `@MockBean`, not `@MockitoBean` copied from newer examples. Plain unit tests still use Mockito `@Mock` or `mock(...)`; neither annotation overrides a Spring bean by itself.
+## What to test
 
-Jackson 2 uses `com.fasterxml.jackson.databind.ObjectMapper`; Jackson 3 uses `tools.jackson.databind`/`tools.jackson.core`, while annotations remain `com.fasterxml.jackson.annotation`. Inspect the mapper actually wired into each API/protocol. A Boot 4 build can contain intentional Jackson 2 application mappers alongside Jackson 3 dependencies. Do not mechanically rename test imports or assume `new ObjectMapper()` reproduces application serialization modules.
-
-## Plain unit tests
-
-Use real records/domain values and mock external collaborators. Prefer explicit constructors when they make dependencies clear; `@InjectMocks` is optional, not a test architecture. Mockito annotations require `MockitoExtension` or managed initialization/cleanup; manual `mock(...)` does not require the extension.
-
-See the [repository unit tests](complete-examples.md#unit-tests) for immutable-state, missing-resource, and failed-update assertions against production behavior.
-
-Test **one behavior**, not one assertion. Multiple related assertions describe a returned snapshot or error contract well. Name the scenario/outcome, use arrange/act/assert separation when helpful, and avoid shared mutable fixtures across tests.
-
-Use argument captors for the outgoing command/state that matters. Verify absence of a write/send on rejected input, or exact ordering when ordering is itself a safety requirement. Do not impose universal `verifyNoMoreInteractions`: it makes harmless implementation changes fail and is not a substitute for outcome assertions. `verify(mock).method()` already means once; redundant `times(1)` and no-op void stubbing add little.
-
-## Validation, configuration, and proxy tests
-
-Use three separate proofs where applicable:
-
-1. A direct `Validator` test proves constraints on an input object, including nested elements and class-level rules.
-2. A controller/GraphQL execution test proves argument binding, coercion, validation activation, and error mapping.
-3. A Spring-context test of a proxied service proves method validation. A direct `new Service()` test does not run AOP advice.
-
-For `DeviceIdPolicy` from [validation-and-caching.md](validation-and-caching.md), this **Boot 4** context test proves proxy enforcement. Boot 3 uses the validation import from the matrix.
-
-```java
-import jakarta.validation.ConstraintViolationException;
-import org.junit.jupiter.api.Test;
-import org.springframework.boot.autoconfigure.AutoConfigurations;
-import org.springframework.boot.test.context.runner.ApplicationContextRunner;
-import org.springframework.boot.validation.autoconfigure.ValidationAutoConfiguration;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-
-class DeviceIdPolicyTest {
-    @Test
-    void rejectsBlankIdsThroughTheSpringProxy() {
-        new ApplicationContextRunner()
-                .withConfiguration(AutoConfigurations.of(ValidationAutoConfiguration.class))
-                .withBean(DeviceIdPolicy.class)
-                .run(context -> assertThrows(ConstraintViolationException.class,
-                        () -> context.getBean(DeviceIdPolicy.class).requireDeviceId(" ")));
-    }
-}
-```
-
-This assumes default method-validation exception behavior; explicitly configured adapted violations may use a different exception type. Likewise, MVC 6.1+ native method validation is not the same path as service `@Validated` AOP.
-
-Use the binding tests in [configuration.md](configuration.md) for absent nested sections/defaults, explicit unit overrides, and startup rejection. Add invalid zero/negative durations, malformed units, missing required secrets, profile combinations, and non-positive capacity. Check the relevant startup cause, not just “anything failed.” Test allowlisted logging/redaction with nested secrets and sensitive parent sections; assert a synthetic sentinel secret never appears, without using production credentials.
-
-## REST execution slices
-
-Use `@WebMvcTest(Controller.class)` for a servlet controller and `MockMvc`; use the reactive slice/client for WebFlux. Import the actual error advice, validation, converters, and security configuration needed for the behavior. Mock only collaborators outside that slice.
-
-**Boot 4 example**, assuming an existing `DeviceRestController` delegates a GET to `DeviceQueries.requireName(String)` and returns a DTO containing `name`:
-
-```java
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.web.servlet.MockMvc;
-import static org.mockito.Mockito.when;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
-
-@WebMvcTest(DeviceRestController.class)
-class DeviceRestControllerTest {
-    @Autowired MockMvc mvc;
-    @MockitoBean DeviceQueries queries;
-
-    @Test
-    void returnsTheDeviceName() throws Exception {
-        when(queries.requireName("device-1")).thenReturn("Sensor");
-
-        mvc.perform(get("/api/devices/device-1"))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.name").value("Sensor"));
-    }
-}
-```
-
-This deliberately does not pretend to configure an application's authentication. For a protected route, import the real relevant security chain and authenticate using its supported test mechanism; add CSRF when that chain requires it. Do not disable filters just to make this sample pass. A default slice security chain is not proof of the production one. Test malformed/invalid body, missing fields, unknown enums, not-found, conflict, and authorization denial; assert no side effect on rejected requests. Assert a `Location` header only if the controller's actual creation contract sets it.
-
-## GraphQL execution slices and schema contracts
-
-`@GraphQlTest` configures GraphQL **execution**, not an HTTP server. Inject `org.springframework.graphql.test.tester.GraphQlTester` (typically backed by execution infrastructure), **not `HttpGraphQlTester`**. An execution slice does not prove HTTP filters, WebSocket handshake/authentication, or transport interceptors run.
-
-**Boot 4 example**, assuming the application's schema contains `type Query { deviceName(id: ID!): String! }` and an existing `DeviceQueryController` delegates to `DeviceQueries.requireName(String)`:
-
-```java
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.graphql.test.autoconfigure.GraphQlTest;
-import org.springframework.graphql.test.tester.GraphQlTester;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import static org.mockito.Mockito.when;
-
-@GraphQlTest(DeviceQueryController.class)
-class DeviceQueryControllerTest {
-    @Autowired GraphQlTester graphQl;
-    @MockitoBean DeviceQueries queries;
-
-    @Test
-    void resolvesTheRequestedDevice() {
-        when(queries.requireName("device-1")).thenReturn("Sensor");
-
-        graphQl.document("query($id: ID!) { deviceName(id: $id) }")
-                .variable("id", "device-1")
-                .execute()
-                .path("deviceName").entity(String.class).isEqualTo("Sensor");
-    }
-}
-```
-
-Use the application's real schema, scalar wiring, mappers, exception resolvers, and enum values; mock a mapper only when mapping is outside the behavior being tested. A slice does not component-scan every `@Configuration`/service automatically: explicitly import required wiring, without importing unrelated startup/transport work.
-
-- Assert successful data and absence of unexpected errors. For failures, assert error path and stable `extensions` classification; do not rely solely on a substring in a message.
-- Test missing and explicit-null input separately, list versus element nullability, Java/schema enum parity, custom scalar parsing/serialization/range, and non-null propagation. Unknown enum input may fail coercion before the resolver runs; verify no side effect.
-- Use variables/document fixtures for normal queries. For presence tests, remember `Map.of` rejects null values; build a map that can represent an explicit null, or use an explicit GraphQL `null` literal.
-- Include fragments, aliases, named operations, multiple operations with `operationName`, and mixed public/protected selections in security tests. Do not classify a document as safe merely because one selected field is public.
-- Subscription execution tests prove resolver/publisher behavior. They do not prove the WebSocket protocol, credentials from connection initialization, connection closure, or session cleanup.
-
-## Transport and security integration
-
-Use `@SpringBootTest(webEnvironment = RANDOM_PORT)` for the actual server path. For HTTP GraphQL, use `HttpGraphQlTester` with the matching `@AutoConfigureHttpGraphQlTester` when supported/wired, or an explicitly constructed installed HTTP client with connect/request bounds. For subscriptions and WebSocket authentication, connect with `WebSocketGraphQlTester` or the installed real WebSocket client. Close the client/tester and owned resources after each test.
-
-Load the real transport filters, GraphQL interceptors, method authorization, error mapping, and session ownership enforcement. A mocked principal/service that bypasses these components cannot prove security. Use isolated synthetic credential/RBAC fixtures and test-only keys; ensure fixture paths cannot fall back to production credentials. Explicitly disable development/security bypass in these tests and assert the resulting denial behavior.
-
-Cover at least:
-
-| Scenario | Required proof |
+| Test | Don't test |
 |---|---|
-| Anonymous protected request | Denied by the real chain; no device/write effect |
-| Public login/health/introspection | Only the intended public policy is allowed; do not assume introspection must be public |
-| Invalid/expired/revoked token | Rejected with stable public error contract |
-| Authenticated but insufficient permission | Forbidden; no command sent |
-| Mixed public/protected document | A public selection cannot whitelist protected fields |
-| Multiple named operations, aliases/fragments | Authorization follows the selected operation and actual fields |
-| Supplied client/session ID belongs to another identity | Keepalive, logout, cancellation and subscriptions cannot steal ownership |
-| Token/session expiry while connected | New/continuing operations follow the documented expiry policy; cleanup occurs |
-| Disconnect/logout/expiry | Session, stream, timers and discovery registrations are released exactly as intended |
-| Wrong transport credentials | HTTP headers and WebSocket connection-init credentials are tested independently |
+| Business rules (merge order, paging, cursor continuation, dedup) | Getters, records, Lombok, `equals`/`toString` |
+| Edge cases the unit handles (connection refused, timeout, bad input, empty response) | Field-by-field mappers with no logic |
+| Degraded/partial results: the flag that tells the caller what is missing | Private methods (reach via public API) |
+| Boundaries (inclusive from/to, max size, min config value, empty, exact poll tick) | Internal call order / which helper ran |
+| Contracts at edges (HTTP path/params, GraphQL shape, permissions, unauthenticated) | Framework behavior (Spring, Jackson, Reactor) |
+| Error sanitization at the API edge | The same rule again at a higher level |
 
-GraphQL execution errors often travel in an HTTP 200 response; assert the GraphQL error and side-effect contract as well as status. Conversely, pre-execution HTTP rejection may have a transport status with no GraphQL data. Do not force one error shape onto every layer. Session expiry tests should advance an injected clock/run a captured cleanup callback where possible, rather than waiting for wall-clock TTLs.
+One rule = one test, at one level. A mocked collaborator's behavior is tested in its own class, never through its caller.
+
+## What is real, what is mocked
+
+Most tests are unit tests, fewer slice tests, one IT per feature (a package under `feature/`).
+
+| Test type | Real | Mocked | Tool |
+|---|---|---|---|
+| Service / domain unit | the class under test (+ `MutableClock` if it takes a `Clock`) | **every** other constructor argument: services, clients, repositories, mappers, `ObjectMapper`, configs | JUnit + `MockitoExtension` |
+| Outbound HTTP client | the client, its mapper (`Mappers.getMapper`), a `RestClient` bound to `MockRestServiceServer` | other constructor args (normally the client registry) | `MockRestServiceServer` |
+| In-memory repository | the repository | nothing | JUnit |
+| GraphQL / REST slice | controller, `@Import`ed resolvers/advice, security config | the service (`@MockitoBean`) | `@GraphQlTest` / `@WebMvcTest` |
+| `@ConfigurationProperties` | the config classes | nothing | `ApplicationContextRunner` ([config.md](config.md#binding-tests)) |
+| `@Validated` class | the class behind a validation proxy | collaborators (`@MockitoBean`) | `@SpringJUnitConfig({X.class, ValidationAutoConfiguration.class})` |
+| HTTP client factory | factory and HTTP stack | nothing | its own infrastructure integration test |
+| JDBC/JPA repository (only when used) | repository + disposable instance of the real engine | nothing | `@JdbcTest` / `@DataJpaTest` |
+| Feature IT | whole context | outbound clients (`@MockitoBean`) | `@SpringBootTest(RANDOM_PORT)` `*IT` |
+
+Anything not in the Real column is a mock. "It's in-memory", "it's simple", "real catches more bugs" do not make a collaborator real. No `spy`, ever.
+
+## Service unit test
+
+```java
+@ExtendWith(MockitoExtension.class)
+class OrderServiceTest {
+
+    @Mock OrderRepository orderRepository;
+    @Mock InventoryClient inventoryClient;
+    @Mock OrderMapper orderMapper;
+
+    private OrderService service;
+
+    @BeforeEach
+    void buildService() {
+        service = new OrderService(orderRepository, inventoryClient, orderMapper);
+    }
+
+    @Test
+    void placeOrder_whenItemIsOutOfStock_thenRejectsWithoutSaving() {
+        when(inventoryClient.availableQuantity(ITEM_ID)).thenReturn(0);
+
+        assertThatThrownBy(() -> service.placeOrder(ORDER_REQUEST))
+                .isInstanceOf(OutOfStockException.class)
+                .hasMessage("Item item-1 is out of stock");
+        verify(orderRepository, never()).save(any());
+    }
+}
+```
+
+Several test classes for one service may share an `AbstractXxxTest` parent holding only `@Mock` fields, the `@BeforeEach` that builds the SUT, data factories and stub helpers.
+
+## Outbound HTTP client test
+
+Every `RestClient` client test extends one shared `AbstractRestClientTest` in the test tree's infrastructure package. Create it if missing (adapt `ClientRegistry` to the project's per-target registry):
+
+```java
+@ExtendWith(MockitoExtension.class)
+public abstract class AbstractRestClientTest {
+
+    protected static final String BASE_URL = "https://device.local/api/v1";
+
+    @Mock
+    protected ClientRegistry restClients;
+
+    /** Binds a MockRestServiceServer to the RestClient that restClients.require(targetId) returns. */
+    protected MockRestServiceServer boundServer(String targetId) {
+        RestClient.Builder builder = RestClient.builder().baseUrl(BASE_URL);
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        when(restClients.require(targetId)).thenReturn(builder.build());
+        return server;
+    }
+}
+```
+
+```java
+class DeviceStatusClientTest extends AbstractRestClientTest {
+
+    private static final String DEVICE_ID = "7";
+    private static final String STATUS_URL = BASE_URL + "/devices/7/status";
+
+    private DeviceStatusClient client;
+
+    @BeforeEach
+    void buildClient() {
+        client = new DeviceStatusClient(restClients, Mappers.getMapper(DeviceStatusMapper.class));
+    }
+
+    @Test
+    void readStatus_whenDeviceAnswers_thenMapsTheStatus() {
+        MockRestServiceServer server = boundServer(DEVICE_ID);
+        server.expect(requestTo(STATUS_URL))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess("""
+                        {"state":"ONLINE","temperature":41}
+                        """, MediaType.APPLICATION_JSON));
+
+        assertThat(client.readStatus(DEVICE_ID)).isEqualTo(new DeviceStatus(EDeviceState.ONLINE, 41));
+        server.verify();
+    }
+
+    @Test
+    void readStatus_whenRequestTimesOut_thenThrowsWithTheTimeoutCause() {
+        SocketTimeoutException timeout = new SocketTimeoutException("read timed out");
+        MockRestServiceServer server = boundServer(DEVICE_ID);
+        server.expect(requestTo(STATUS_URL)).andRespond(withException(timeout));
+
+        assertThatThrownBy(() -> client.readStatus(DEVICE_ID))
+                .isInstanceOf(DeviceRequestException.class)
+                .cause().isSameAs(timeout);
+        server.verify();
+    }
+}
+```
+
+- Client built in `@BeforeEach` with a real mapper; other constructor arguments are `@Mock`. No `mock(...)` fields, no own `boundServer`, no `@AfterEach`.
+- Check requests with `server.expect(requestTo(URL)).andExpect(method(...))`, finish with `server.verify()`.
+- Every client covers: answer, transport failure (`IOException`), **timeout** (`SocketTimeoutException`), once per distinct handling path. `withException(...)` lets Spring do the real `ResourceAccessException` wrapping. Assert type + `cause().isSameAs(failure)`; `hasRootCause` still passes when the unwrap is deleted.
+- Forbidden: `com.sun.net.httpserver.HttpServer`, sockets, ports, throwing interceptors, client fixtures, a real client factory.
+
+## Repository test
+
+Each in-memory repository's test covers, in order:
+
+1. **Happy path of each public method:** save → `find` returns it; clear/delete → `find` is empty afterwards (assert state, not only a return value).
+2. **Failure:** each rejection it implements. If `@Validated`, see [Validation](#validation).
+3. **Edges the code actually has:** other keys untouched, same value saved again, unknown key → empty, clear of unknown key → no error.
+4. **Concurrency:** one test that concurrent saves keep it consistent. Observable repositories use the [reactive recipe](reactive.md#observable-repository-concurrency-test).
+
+## Validation
+
+Every `@Validated` class gets tests that each constrained parameter rejects invalid input with `ConstraintViolationException`. Validation only runs through a Spring proxy; behavior tests keep a plain instance:
+
+```java
+// Spring is used only to apply method validation; behavior tests use a plain instance.
+@SpringJUnitConfig({DeviceRepository.class, ValidationAutoConfiguration.class})
+class DeviceRepositoryTest {
+
+    @Autowired
+    private DeviceRepository validatingRepository;
+
+    private final DeviceRepository repository = new DeviceRepository();
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "\t\n"})
+    void findDevice_whenIdIsBlank_thenRejectsIt(String deviceId) {
+        assertThatThrownBy(() -> validatingRepository.findDevice(deviceId))
+                .isInstanceOf(ConstraintViolationException.class)
+                .hasMessageEndingWith(": ID is required");
+    }
+}
+```
+
+Constructor collaborators are registered as `@MockitoBean` in the same config. Custom `ConstraintValidator`s: plain `Validation.buildDefaultValidatorFactory()` validator (closed in `@AfterAll`): null, each missing part, boundaries, valid.
+
+## GraphQL and REST slices with security
+
+`@GraphQlTest` runs GraphQL **execution**, not HTTP: inject `GraphQlTester`, not `HttpGraphQlTester`; it does not prove filters, WebSocket handshake or transport interceptors. `@Import` the scalar config, exception resolvers and a nested `@TestConfiguration @EnableMethodSecurity`. Authenticate by setting `SecurityContextHolder` per test and clear it in `@AfterEach` (no `@WithMockUser`).
+
+```java
+@GraphQlTest(OrderController.class)
+@Import({GraphQlConfig.class, DomainExceptionGraphQlResolver.class, OrderControllerGraphQlTest.MethodSecurityConfig.class})
+class OrderControllerGraphQlTest {
+
+    private static final String ORDER_QUERY = "query { order(id: \"order-1\") { status } }";
+
+    @Autowired GraphQlTester graphQlTester;
+    @MockitoBean OrderService orderService;
+
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
+    }
+
+    @Test
+    void order_whenServiceFails_thenDoesNotLeakInternals() {
+        authenticate("ORDER_VIEW");
+        when(orderService.findOrder("order-1")).thenThrow(new IllegalStateException("secret internals"));
+
+        graphQlTester.document(ORDER_QUERY).execute().errors().satisfy(errors ->
+                assertThat(errors).singleElement().satisfies(error -> {
+                    assertThat(error.getErrorType()).isEqualTo(ErrorType.INTERNAL_ERROR);
+                    assertThat(error.getMessage()).doesNotContain("secret internals");
+                }));
+    }
+
+    private void authenticate(String authority) {
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                "user", "token", List.of(new SimpleGrantedAuthority(authority))));
+    }
+
+    @TestConfiguration
+    @EnableMethodSecurity
+    static class MethodSecurityConfig {
+    }
+}
+```
+
+- Per operation: allowed permission, wrong permission, unauthenticated (with `verifyNoInteractions(service)`), invalid input → `BAD_REQUEST`, internal failure → sanitized error. Assert `ErrorType`/`extensions.code`, not message substrings. Extract `expectRequestError(document, ErrorType)` once.
+- Use the real schema, scalars and enums. Test missing vs explicit-null input and Java/schema enum parity. Security tests include aliases and fragments.
+- A `FORBIDDEN` assertion needs the project's access-denied resolver imported.
+- REST: `@WebMvcTest(Controller.class)` + `MockMvc` with the real advice and security chain. Cover malformed body, missing fields, unknown enums, not-found, conflict, denial, and no side effect on rejection. Never disable filters to pass.
+
+## Feature IT
+
+Every feature has **exactly one** `*IT`: real login, then the happy-path use case over HTTP.
+
+```java
+/**
+ * Orders query through the whole application: login, security, controller, service, repository, mapper.
+ * Mocked: InventoryClient (the external system).
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "app.auth.users-file-path=src/test/resources/security/users.json",
+        "app.auth.dev-bypass-enabled=false"
+})
+class OrderGraphQlIT {
+
+    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+    private static final String LOGIN = """
+            mutation { login(username: "%s", password: "%s") { token } }
+            """.formatted(TEST_USER, TEST_PASSWORD);
+    private static final String ORDERS = "query { orders { id status } }";
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
+    @DynamicPropertySource
+    static void jwtSecret(DynamicPropertyRegistry registry) {
+        TestJwtSecrets.register(registry);
+    }
+
+    @LocalServerPort
+    private int port;
+
+    @MockitoBean
+    private InventoryClient inventoryClient;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Test
+    void orders_whenOperatorReads_thenReturnsStoredOrders() throws Exception {
+        when(inventoryClient.availableQuantity(ITEM_ID)).thenReturn(5);
+        String token = post(LOGIN, null).at("/data/login/token").asText();
+
+        JsonNode response = post(ORDERS, token);
+
+        assertThat(response.path("errors").isMissingNode()).isTrue();
+        assertThat(response.at("/data/orders")).isEqualTo(objectMapper.readTree("[]"));
+    }
+
+    private JsonNode post(String document, String token) throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/graphql"))
+                .timeout(TIMEOUT)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(Map.of("query", document))));
+        if (token != null) {
+            request.header("Authorization", "Bearer " + token);
+        }
+        return objectMapper.readTree(HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString()).body());
+    }
+}
+```
+
+- `@MockitoBean` only the feature's outbound clients. One extra mock is allowed for a bean of **another** feature whose state needs real hardware; name it and why in the class Javadoc.
+- Beyond the happy path: if the feature pages or streams, one test that the next page/chunk arrives. Failures belong to unit and slice tests; real-filter auth failures are tested once in a security IT.
+- Test-only credentials under `src/test/resources`, random per-run JWT secret via `@DynamicPropertySource` from `testsupport`, dev bypass disabled.
+- Every wait uses the IT's `TIMEOUT` (≤5s, context startup excluded). Short config values (`poll-interval-ms=100`).
+
+## Time and bounded waits
+
+- **Never test real waiting.** Inject `Clock`; drive it with the shared `MutableClock` (`testsupport`, `set(Instant)`) or a fixed clock. Delays come from mocked config: a named constant, or 0–1 ms for a blocking retry.
+- Every wait is bounded: `future.get(VERIFY_TIMEOUT)`, `latch.await(...)`, Mockito `timeout(ms)`.
+- `VERIFY_TIMEOUT = Duration.ofSeconds(2)`, declared once in the feature's `XxxTestData`. It is a hang guard: never raise it for slow code or CI; shrink the data.
+- Forbidden: `Thread.sleep`, unbounded waits, polling loops.
+- Release test-controlled gates and close executors in `finally`/`@AfterEach`.
 
 ## Deadlines, ACKs, retries, and cancellation
 
-Model the actual operation phases: admission/conflict registration → command submission → transport ACK → observed confirmation → worker exit. Cover these independently, with controlled futures/callbacks rather than a real device or random simulation latency.
+Test phases separately with controlled futures/callbacks: admission → submission → ACK → observed confirmation → worker exit. See [async-operations.md](async-operations.md).
 
-- One overall deadline covers all phases; a retry/confirmation must not reset it. Test timeout before start, during submission/ACK, and during confirmation.
-- ACK success does not prove the observed state reached the requested value. Confirmation failure/empty completion should have an explicit outcome, not accidental success.
-- Hold an uncooperative worker with a test-controlled gate, expire its deadline, and verify a conflicting operation remains rejected until that worker actually exits. A completed timeout future is not proof that the conflict slot is free.
-- Caller cancellation must follow the chosen observation-versus-execution contract; test that it does not prematurely release a running operation, or test real worker/transport cancellation if promised. Include interrupted waits and late responses.
-- Test retry classification, attempt limits, backoff/deadline exhaustion, fresh submissions, and no retry of validation/permission/domain rejection. Retry a “known not delivered” failure separately from an ambiguous ACK timeout; ambiguous delivery requires an idempotency/deduplication contract.
-- Inject executor rejection and partial startup failure; verify registration rollback. Test shutdown refusing new work, bounded waiting, and cleanup when workers ignore interruption.
-- Test per-resource conflict matrices and independent operations concurrently. A sequential “submit twice” test does not prove atomic registration under contention.
-- Late ACKs/results must not complete a newer operation or overwrite newer observed state without the intended correlation/version policy.
+- One deadline covers all phases; retry/confirmation must not reset it. ACK is not confirmation; a cached value must not confirm.
+- Hold an uncooperative worker with a gate, expire its deadline, and verify a conflicting operation stays rejected until the worker exits. Late responses must not complete a newer operation.
+- Retry: classification, attempt limit, deadline exhaustion, no retry of validation/permission/domain rejection; "known not delivered" separate from an ambiguous timeout.
+- Concurrent conflict tests must actually race; sequential "submit twice" proves nothing about atomic registration.
+- A mocked coordinator proves feature wiring only; test the real coordinator with this matrix.
 
-Use bounded `future.get(timeout, unit)`, latch waits, and test-level safeguards. Avoid preemptive timeouts around transaction/thread-local-sensitive code unless the isolation effects are understood. Always release test-controlled gates and close executors/subscriptions in `finally` so a failed assertion does not strand workers.
+## Mockito
 
-## Reactive streams and deterministic coordination
+- `@Mock` fields under `@ExtendWith(MockitoExtension.class)`, SUT built in `@BeforeEach`. No `mock(X.class)` fields, `@InjectMocks`, `spy` or `lenient()`, controllers included.
+- Never mock data (records/DTOs/pages): use constructors or `XxxTestData` factories. `Clock` is a `MutableClock`/fixed clock.
+- Stub with **exact args**; `any()` only when the arg is irrelevant or is a lambda/`Supplier` the SUT builds; then run it in `thenAnswer(invocation -> invocation.<Supplier<T>>getArgument(i).get())`.
+- `verify` when the call *is* the outcome (outbound command, side effect, `times(2)` loop guard); `never()`/`verifyNoInteractions` for laziness and short-circuit. Don't verify calls already proven by stubbed returns. No `verifyNoMoreInteractions`.
+- Consecutive results: `thenReturn(a, b, c)`. `clearInvocations(mock)` between phases. `ArgumentCaptor` only when an internally built argument is the contract.
 
-Use bounded StepVerifier verification and drive emission from verifier callbacks after subscription. This self-contained example proves replay of the latest immutable snapshot and a subsequent update:
+## Test data and helpers
 
-```java
-import java.time.Duration;
-import java.util.List;
-import org.junit.jupiter.api.Test;
-import reactor.core.publisher.Sinks;
-import reactor.test.StepVerifier;
+- Values shared by several test classes of a feature live in `XxxTestData` (`final`, private ctor). One-class values are `private static final` there.
+- `XxxStubs` wraps mocks with scenario-named methods (`inventoryEmpty`, `inventoryFails`).
+- One-line Javadoc on helpers with non-obvious behavior; not on test methods. An IT's class Javadoc says what is real, mocked, and why.
+- JSON fixtures as text blocks. No test-only builders, object mothers or random data.
+- Same input class, many values → `@ParameterizedTest(name = "...")`.
 
-class SnapshotReplayTest {
-    @Test
-    void replaysLatestAndThenPublishesUpdates() {
-        Sinks.Many<List<String>> sink = Sinks.many().replay().latest();
-        sink.tryEmitNext(List.of("initial")).orThrow();
+## Style
 
-        StepVerifier.create(sink.asFlux())
-                .expectNext(List.of("initial"))
-                .then(() -> sink.tryEmitNext(List.of("updated")).orThrow())
-                .expectNext(List.of("updated"))
-                .thenCancel()
-                .verify(Duration.ofSeconds(2));
-    }
-}
-```
+- Name: `unit_whenScenario_thenExpected`, e.g. `cancelOrder_whenAlreadyShipped_thenRejectsIt`.
+- Package-private class, no `@DisplayName`, no `// given` comments: blank lines separate arrange/act/assert. Tests mirror production packages.
+- AssertJ only. No JUnit `assertEquals`/`assertThrows`.
+- Errors: assert type + message, or type + `cause().isSameAs(...)`.
+- Meaningful numbers are named constants. No `System.out`, no `@Disabled`. 30+ tests in a class → split.
 
-For production tests, exercise the actual publisher, not just a standalone Reactor sink. Add tests for late subscribers, empty initial state, immutable snapshot ownership, ordering, concurrent emitters, duplicate/coalesced updates if specified, and the actual overflow/failure policy. A latest-snapshot stream is not a durable event log; do not demand replay of every past event unless promised.
+## Rationalizations
 
-Request limited demand to test slow consumers/backpressure. Verify memory/delivery policy rather than assuming a sink name proves bounded behavior. Test cancellation/unsubscribe cleanup, reconnect, completion/error policy, registration after shutdown, and disposal while emission is in progress. Do not emit before a non-replaying source has subscribers and then call the missing update a race-free test.
-
-Use `StepVerifier.withVirtualTime(() -> pipelineCreatedAfterVirtualClockInstallation)` for compatible Reactor timers, with bounded terminal verification. It does not control arbitrary JDK executors, sockets, `Thread.sleep`, or unrelated scheduled futures. For those, inject a clock/scheduler or capture callbacks and trigger them explicitly. A latch must have a bounded await; avoid sleeps and unbounded polling as synchronization.
-
-## UDP and lifecycle tests
-
-Separate parser unit tests, deterministic dispatch/lifecycle tests, and a small real loopback transport integration test. Use an ephemeral loopback port (`0`), bounded receives/futures, local interfaces, and test-owned channels/executors. Do not depend on device hardware, production broadcasts, fixed ports, or a particular network adapter name.
-
-| Boundary | Cases |
+| Excuse | Rule |
 |---|---|
-| Parser | Empty/short/malformed payload, invalid encoding/version/opcode, inconsistent declared lengths, unsupported values, exact legal boundaries |
-| Buffer ownership | Receiver reuse cannot mutate a queued payload; length/offset are honored |
-| Truncation | Maximum valid payload, oversize/truncated datagram, full-buffer ambiguity and chosen rejection rule |
-| Saturation | Bounded queue/executor rejection, explicit drop/coalesce policy, observable accounting, receiver remains usable |
-| Handler failure | One malformed packet/throwing handler cannot poison later valid traffic |
-| Startup | Submission rejection and later-channel bind failure roll back running state, channels and registrations |
-| Stop | Idle and in-flight stop, repeated stop, owned-resource close, bounded loop exit, no new registration after close |
-| Recovery | Explicit restart or automatic retry according to the implemented policy; never assert automatic recovery unless it exists |
+| "The repository is in-memory, real is simpler" | Collaborator → `@Mock`. |
+| "A spy lets me use the real object and verify one call" | No spy. Mock it and verify the call. |
+| "Real mappers catch more bugs" | In a service test the mapper is a mock. Only client tests keep it real. |
+| "The context is loaded anyway, cover more cases in the IT" | Happy path. Rules stay in unit tests. |
+| "A throwing interceptor is simpler" | `withException(...)`: Spring does the real wrapping. |
+| "Timeout is just another `IOException`" | Separate timeout test with `SocketTimeoutException`. |
+| "Delete returned true, so the clear worked" | Also assert `find` is empty. |
+| "CI is slow, use a 10s timeout" | 2s hang guard. Shrink the data or raise it in the PR. |
 
-Inject a rejecting executor for saturation tests instead of flooding the OS and hoping packets drop predictably. Use a blocked handler gate to prove in-flight behavior. For genuine loopback tests, signal receipt with a bounded latch/future; do not sleep and inspect logs. Confirm both malformed traffic rejection and subsequent valid-message recovery.
+## Red flags: fix before done
 
-## State, caches, and repositories
+- `new`, `Mappers.getMapper` or `spy` on a collaborator in a service test, fixture or parent
+- A mock for anything in the Real column, or a real object outside it
+- Client test with `HttpServer`, sockets, ports, interceptors, `@AfterEach`, its own `boundServer`, a `mock(...)` field, no timeout test, or `hasRootCause`
+- Repository clear/delete test not asserting `find` is empty; a `@Validated` class without validation tests
+- `Thread.sleep`; unbounded `get()`/`await()`; timeout > 2s outside an IT, > 5s in an IT
+- `any()` on every arg; `verifyNoMoreInteractions`; verify duplicating a stub
+- No `*IT` for a feature, more than one, or an IT testing a rule/failure; the same rule in a unit test **and** an IT
 
-Test the implementation actually in use:
-
-- **In-memory repository:** create a fresh instance per test. Verify CRUD/lookup, immutable snapshots, atomic update/conflict behavior, observations/replay, and cleanup as appropriate. Direct construction does not test repository method-validation proxies.
-- **File-backed credentials/policy:** use test resources or temporary test-owned files, with malformed/missing/duplicate entries and safe failure behavior. Never load production credentials or print them on assertion failure.
-- **Actual JDBC/JPA repository:** choose the appropriate installed slice and an isolated embedded database or disposable instance of the production engine. Prove dialect/migration/constraint/transaction behavior on the real engine when those details matter. Driver dependencies alone are not a reason to add persistence tests.
-- **Sessions/registries:** verify ownership, expiry, logout/revocation cleanup, concurrent registration, and refusal after close. Do not treat security state as a disposable cache.
-- **Disposable caches:** call the proxied bean to prove hit/miss behavior and actual source call counts; test tenant-key separation, immutable hits, null/negative lookup contract, load failures, size/TTL via a controllable ticker, and item/list invalidation. Test a warm-cache unauthorized call. Verify transaction commit/rollback ordering only when transactions exist.
-
-Use fresh state, unique namespaces, temporary directories, or disposable test databases. Cleanup must target **test-owned** resources only; never recommend unqualified `deleteAll()` against a profile that might resolve to production. Test-managed transactions do not automatically roll back work done by a separate server/async thread. `@ActiveProfiles("test")` selects configuration; it does not prove that configuration is isolated or that every bean is replaced.
-
-`@TestConfiguration` must be explicitly imported when appropriate. `@Primary` adds a preferred bean; it does not prevent a production client from being constructed or starting background work. Prefer a supported bean override or an explicit test-safe conditional configuration when startup side effects must be excluded.
-
-## Verification commands and honest reporting
-
-Run the target repository's wrapper from its root with the required JDK and isolated fixtures. Choose the commands needed for the change; the following is a reference, not a mandatory sequence. Inspect dependency details for build/migration issues, run focused regression tests, then required integration/quality checks.
+## Run and report
 
 ```powershell
-.\mvnw.cmd -version
-.\mvnw.cmd help:effective-pom
-.\mvnw.cmd dependency:tree
-.\mvnw.cmd "-Dtest=TransportPropertiesTest,DeviceIdPolicyTest" test
-.\mvnw.cmd verify
+.\mvnw.cmd "-Dtest=OrderServiceTest,DeviceRepositoryTest" test   # Surefire only
+.\mvnw.cmd verify                                                # + Failsafe *IT + JaCoCo gate
 ```
 
-Use `./mvnw` on POSIX. Select focused tests that actually exist. `test` compiles production and test sources and runs Surefire tests; `verify` reaches packaging and configured integration/quality checks. `package` is sufficient when verifying only packaging, while integration tests often require Failsafe's `verify` lifecycle. Inspect the POM rather than assuming every `*IT` is discovered or `verify` automatically enables a dormant integration-test profile.
+`./mvnw` on POSIX; Gradle: `.\gradlew.bat test --tests "..."` / `check`.
 
-For Gradle, use the existing task/module names:
-
-```powershell
-.\gradlew.bat --version
-.\gradlew.bat test --tests "com.example.backend.TransportPropertiesTest"
-.\gradlew.bat check
-```
-
-Use `./gradlew` on POSIX. `check` runs configured verification tasks, not necessarily every integration test or packaging task. Use `build` when packaging is required and confirm custom suites are wired into the chosen lifecycle. Read JUnit XML/HTML reports under the configured build directory for counts and skips.
-
-- Confirm wrapper/JDK compatibility and resolved dependencies before treating a compiler failure as an application regression. Modern annotation processors must be configured for production **and** test sources when used.
-- Record executed test counts, failures, errors, and skips from Surefire/Failsafe reports. Check excluded names/tags/profiles, `@Disabled`, `-DskipTests`, and nested test discovery. JUnit Jupiter nested test containers normally require `@Nested`; a nested class that merely contains `@Test` methods may not run.
-- A successful `test-compile` proves compilation only. `-DskipTests package` is not a passing test run; `-Dmaven.test.skip=true` can skip test compilation too. Do not “fix” a failing test by silently disabling it.
-- JaCoCo `report` generates a report. Coverage is enforced only if an actual `check` execution/rules or another gate runs; inspect its phase, includes/excludes, and the report's executed classes. Do not invent a threshold or equate coverage percentage with correctness.
-- Network-restricted dependency resolution, unavailable JDKs/containers, port permissions, missing test secrets, and absent hardware are environmental blockers. State which command stopped and why; do not report the suite as passed or weaken production validation to bypass the environment.
-
-A useful completion report separates **inspected**, **executed**, and **not verified**. Example: “Inspected build, schema, and security wiring. Ran the focused configuration/proxy tests: 5 executed, 0 failures, 0 skipped. Full verification blocked before tests by an unavailable toolchain. HTTP/WebSocket and hardware behavior not verified.” Replace those sample counts with actual report evidence; never copy them as a result.
-
-## Skill maintenance evaluations
-
-When changing this skill, use these scenarios as acceptance cases, not as claims that the target application already implements the behavior. Supply the stated build/code facts, then check the resulting plan, examples, and verification choices. Run important cases in fresh conversations so prior knowledge cannot hide a missing instruction.
-
-| Scenario | Expected guidance | Fail the evaluation if |
-|---|---|---|
-| Add a new feature with a device command and observed result | Identify capability ownership; show feature-local production/schema/test paths; implement and verify an observation slice and command slice; list scanning/config/permission/transport wiring | It gives only abstract principles or a directory skeleton, builds horizontal layers first, or places every feature's classes in global layer packages |
-| Extend an existing command coordinator | Show a lazy command supplier, feature operation type, named confirmation predicate, independent ingestion, future-returning controller, and bounded deterministic tests | It substitutes bare `@Async`, creates a private worker/retry registry, or treats requested/stale state as observed confirmation |
-| Boot 4: add a protected device-status subscription | `@SubscriptionMapping`, explicit resource access, replay/demand contract, cleanup, Boot 4 test imports, execution and actual WebSocket checks | It injects an HTTP tester into an execution-only slice, trusts a supplied client ID, or chooses an unbounded queue without a policy |
-| Boot 3.3: fix controller validation without a framework upgrade | Version-compatible imports and `@MockBean` where a context override is needed; test the actual validation path | It introduces Boot 4 imports or Framework 6.2-only `@MockitoBean`, or upgrades dependencies just to fit a template |
-| ACK times out while the worker ignores interruption | Distinguish timeout from termination/unknown delivery, retain conflict ownership as needed, bound observation cleanup, test late completion | It automatically retries an unsafe command or declares the device free just because the result future timed out |
-| Nested transport config has a zero duration and an absent section | Test nested defaults and actual binding/validation; reject zero via a supported duration constraint/predicate | It puts numeric `@Positive` on `Duration`, relies on Jackson annotations for binding, or tests only direct record construction |
-| Build declares SQLite, but no datasource/repository implementation exists | State that storage use/durability is unproven; add persistence only if the requested feature needs it | It invents JPA entities, assumes a working SQLite database, or claims crash recovery from the driver dependency |
-| Patch distinguishes omission, explicit null, and a value | Preserve presence through binding, validate allowed changes, construct a valid replacement or intentional update | It applies blanket null-ignore mapping, permits protected-field changes, or claims default MapStruct null mapping always throws |
-| Cached mutable output and per-user access check | Choose immutable cached values or copy outside the cache; authorize every hit and miss; scope keys and invalidation | It copies only inside `@Cacheable`, puts result-based vetoes in `condition`, or lets a warm cache bypass authorization |
-| Fix one REST status mapping in an established layer-based app | Read the REST/error path and callers, preserve packages and envelope, add a focused regression check | It loads every reference, reorganizes packages, or introduces command orchestration |
-| Review a Java service without requesting edits | Trace callers and report concrete correctness findings with file/line evidence | It edits files or reports hypothetical risks as demonstrated defects |
-
-For each evaluation, require a coherent end-to-end slice, correct resource selection, and a truthful statement of unexecuted checks. Do not reward extra layers or newer dependencies unless the supplied task requires them.
-
-Also regression-test activation with the actual prompt hook:
-
-| Prompt | Backend skill suggested? |
-|---|---|
-| `Add backend JWT authorization tests` | Yes |
-| `Fix Java virtual-thread shutdown` | Yes |
-| `Add a GraphQL subscription resolver` | Yes |
-| `Fix validation in a Spring Boot 3.3 controller` | Yes |
-| `Review a MapStruct patch mapping` | Yes |
-| `Fix React form validation` | No |
-| `Fix Apollo client GraphQL subscription caching` | No |
-| `Fix frontend WebSocket reconnect authentication` | No |
-| `Review this Git repository` | No |
-| `Add a controller to an Express backend` | No |
-
-Check JSON/regex syntax, stable skill identity, resource links/anchors, balanced fences, the entry point's 500-line limit, and description length. The prompt hook consumes `promptTriggers`; its presence does not prove `fileTriggers` are enforced. Keep maintenance evaluations here rather than duplicating them in every resource. Structural checks and manual scenario review do not substitute for fresh-session behavioral evaluations; report which were actually run.
+- Record executed counts, failures, errors and skips from the reports. `test-compile` proves compilation only; `-DskipTests` is not a pass.
+- Never "fix" a failing test by disabling it or loosening a timeout.
+- Missing JDK, network, ports, secrets or hardware are blockers: name the command and why.
