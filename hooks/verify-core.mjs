@@ -24,6 +24,17 @@ export function trackingDir(projectDir, sessionId) {
     return join(projectDir, '.claude-dev', 'tracking', sessionId);
 }
 
+// Claude/Codex/VS Code send snake_case; Copilot CLI sends camelCase with toolArgs as a JSON string.
+export function hookInput(data) {
+    const args = data.tool_input ?? data.toolArgs;
+    return {
+        sessionId: data.session_id ?? data.sessionId,
+        projectDir: data.cwd || process.cwd(),
+        toolName: data.tool_name ?? data.toolName,
+        toolInput: typeof args === 'string' ? JSON.parse(args) : args,
+    };
+}
+
 export function appendEdits(dir, toolName, paths) {
     if (paths.length === 0) return;
     mkdirSync(dir, { recursive: true });

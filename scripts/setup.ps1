@@ -29,7 +29,7 @@ function Get-DevModeEnabled {
     return $prop -and $key.AllowDevelopmentWithoutDevLicense -eq 1
 }
 
-$repo = $PSScriptRoot
+$repo = Split-Path $PSScriptRoot -Parent
 $userHome = $env:USERPROFILE
 
 $copilotDir     = "$env:LOCALAPPDATA\github-copilot\intellij"
@@ -44,6 +44,8 @@ $links = @(
     @{ link = "$userHome\.claude\hooks";              target = "$repo\hooks";                                     type = "dir"  },
     # OpenCode global rules
     @{ link = "$userHome\.config\opencode\AGENTS.md"; target = "$repo\instructions\SHARED.md";                    type = "file" },
+    # OpenCode verify-gate plugin (shares hooks\verify-core.mjs)
+    @{ link = "$userHome\.config\opencode\plugins\verify-gate"; target = "$repo\opencode\verify-gate";            type = "dir"  },
     # Codex CLI global rules
     @{ link = "$userHome\.codex\AGENTS.md";           target = "$repo\instructions\SHARED.md";                    type = "file" },
     # Copilot IntelliJ
@@ -224,6 +226,71 @@ function Update-VSCodeSettings($settingsPath, $repo) {
     Write-Log "INFO" "commitMessageGeneration.instructions -> GIT_COMMIT.md"
 }
 
+$ourHookPattern = 'post-tool-use-tracker|verify-gate|skill-activation-prompt|error-handling-reminder'
+
+function New-HookCommand($script, $timeout, $arguments = "") {
+    $path = "$repo\hooks\$script" -replace '\\', '/'
+    [pscustomobject]@{ type = "command"; command = "node `"$path`" $arguments".Trim(); timeout = $timeout }
+}
+
+function Test-OurHookGroup($group) {
+    @($group.hooks) | Where-Object { $_.command -match $ourHookPattern }
+}
+
+# Claude Code and Codex share the nested format: hooks.<Event> = [ { hooks: [ {type, command, timeout} ] } ]
+function Update-NestedHooks($settingsPath, $format) {
+    $settings = if (Test-Path -LiteralPath $settingsPath) {
+        Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } else {
+        New-Item -ItemType Directory -Force (Get-ParentPath $settingsPath) | Out-Null
+        [pscustomobject]@{}
+    }
+    if (-not $settings.PSObject.Properties["hooks"]) {
+        $settings | Add-Member -MemberType NoteProperty -Name "hooks" -Value ([pscustomobject]@{})
+    }
+
+    $ours = @{
+        PostToolUse = New-HookCommand "post-tool-use-tracker.mjs" 10
+        Stop        = New-HookCommand "verify-gate.mjs" 120 "--format $format"
+    }
+    foreach ($event in @($settings.hooks.PSObject.Properties | ForEach-Object Name)) {
+        $kept = @($settings.hooks.$event | Where-Object { -not (Test-OurHookGroup $_) })
+        if ($kept.Count -eq 0) { $settings.hooks.PSObject.Properties.Remove($event) }
+        else { $settings.hooks.$event = $kept }
+    }
+    foreach ($event in $ours.Keys) {
+        $existing = if ($settings.hooks.PSObject.Properties[$event]) { @($settings.hooks.$event) } else { @() }
+        $group = [pscustomobject]@{ hooks = @($ours[$event]) }
+        $settings.hooks | Add-Member -Force -MemberType NoteProperty -Name $event -Value (@($existing) + $group)
+    }
+
+    [IO.File]::WriteAllText($settingsPath, ($settings | ConvertTo-Json -Depth 100))
+    Write-Log "OK" "Verify gate hooks wired" $settingsPath
+}
+
+# VS Code / Copilot user hooks: flat format in a file of our own, so nothing to merge.
+function Write-CopilotHooks($hooksDir) {
+    New-Item -ItemType Directory -Force $hooksDir | Out-Null
+    $file = Join-Path $hooksDir "verify-gate.json"
+    $json = @{ hooks = @{
+        PostToolUse = @(New-HookCommand "post-tool-use-tracker.mjs" 10)
+        Stop        = @(New-HookCommand "verify-gate.mjs" 120 "--format vscode")
+    } } | ConvertTo-Json -Depth 10
+    [IO.File]::WriteAllText($file, $json)
+    Write-Log "OK" "Verify gate hooks wired" $file
+}
+
+function Add-GlobalGitIgnore($entry) {
+    $ignoreFile = "$userHome\.config\git\ignore"
+    if ((Test-Path -LiteralPath $ignoreFile) -and (Select-String -LiteralPath $ignoreFile -SimpleMatch $entry -Quiet)) {
+        Write-Log "SKIP" "Global git ignore already has $entry"
+        return
+    }
+    New-Item -ItemType Directory -Force (Get-ParentPath $ignoreFile) | Out-Null
+    Add-Content -LiteralPath $ignoreFile $entry
+    Write-Log "OK" "Added $entry to global git ignore" $ignoreFile
+}
+
 # --- Main ---
 
 Write-Host ""
@@ -250,6 +317,13 @@ foreach ($entry in $links) {
 Write-Host ""
 Write-Log "INFO" "Configuring VS Code Copilot instructions..."
 Update-VSCodeSettings $vsCodeSettings $repo
+
+Write-Host ""
+Write-Log "INFO" "Wiring verify gate hooks..."
+Update-NestedHooks "$userHome\.claude\settings.json" "claude"
+Update-NestedHooks "$userHome\.codex\hooks.json" "codex"
+Write-CopilotHooks "$userHome\.copilot\hooks"
+Add-GlobalGitIgnore ".claude-dev/tracking/"
 
 Write-Host ""
 Write-Log "INFO" "Installing ripgrep..."
