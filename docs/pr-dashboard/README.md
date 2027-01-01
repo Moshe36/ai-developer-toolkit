@@ -3,19 +3,29 @@
 Turn the toolkit's `pr` skill into a product a manager can operate:
 one dashboard over a configured list of projects (Azure DevOps repos).
 The agent does the PR work; humans approve/reject from the dashboard.
-The developer does not open PRs by hand anymore.
 
-## User story
-1. Dashboard lists configured projects/repos and their branches ready for PR
-   (pushed branch, no open PR, or open PR needing attention).
-2. One click "Prepare PR": runs pr skill phase 1 (prove: rules, tests,
-   verify-app, evidence verdict) then phase 2 in a FRESH agent session
-   (business description, one visual, reviewer guide).
-3. Dashboard shows the result: verdict, evidence, visual, PR draft preview.
-4. One click "Open PR" creates the Azure DevOps PR (draft first).
-5. Reviewer (manager) sees open PRs across all projects in the dashboard
-   and can Approve / Reject (vote) / comment from there. ADO remains the
-   system of record; the dashboard is a lens + remote control, never a fork.
+V1 SCOPE (operator decision 2027-01-01): existing OPEN PRs opened by
+OTHERS. The dashboard reviews their changes and, where permission allows,
+updates the open PR (description/visual). Creating new PRs from branches
+is phase 2, not v1.
+
+## User story (v1: open PRs by others)
+1. Dashboard lists OPEN PRs across configured projects/repos: author, age,
+   target branch, policy/build status, reviewer votes, comment threads.
+2. One click "Review": fresh agent session reads the PR diff cold (source
+   vs target), runs the pr-skill analysis: business description, one
+   visual, evidence checks it can run, risks, reviewer guide, and a
+   findings list (house-rule violations, missing tests, unclear intent).
+3. Dashboard shows the review. If the operator has permission to edit the
+   PR, one click "Update PR description" writes the generated
+   business/visual section into the ADO PR description (appended under a
+   clearly marked generated heading, original text preserved). If no
+   permission, the generated text is copyable and/or posted as a PR
+   comment thread instead - never fail silently.
+4. Reviewer (manager) can Approve / Reject (vote) / comment from the
+   dashboard. ADO remains the system of record; the dashboard is a lens
+   + remote control, never a fork.
+5. Phase 2 (later): Prepare/Open new PRs from branches, per earlier design.
 
 ## Non-goals (v1)
 Auto-merge, auto-approve, bypassing branch policies, multi-user auth server,
@@ -46,25 +56,28 @@ hosting for the whole org. Local-first, single operator, then evaluate.
 - State: run history on disk (JSON), so a restart loses nothing.
 
 ## Screens (v1, keep it boring and clear)
-1. Projects: table - repo, branch, ahead/behind, PR status, last verdict,
-   actions [Prepare PR] [Open PR] [View].
+1. Open PRs: table across projects - repo, PR, author, age, policies,
+   votes, last review verdict, actions [Review] [View].
 2. PR detail: business description, visual (Mermaid rendered / table /
-   screenshots), evidence package, reviewer guide, diff stat,
-   [Approve] [Reject] [Open in ADO].
+   screenshots), findings, evidence, reviewer guide, diff stat,
+   [Update PR description] [Post as comment] [Approve] [Reject]
+   [Open in ADO]. Permission state shown before any write.
 3. Settings: config path, identity in use, agent CLI detected.
 
 ## Acceptance criteria
 - [ ] Fresh machine: clone toolkit, copy example config, fill org/repos,
-      `npm start`, dashboard lists branches across >=2 repos.
-- [ ] Prepare PR on a real branch produces verdict + evidence + visual
-      without the operator opening a terminal.
-- [ ] Open PR creates a DRAFT ADO PR with the generated body; publish works.
+      `npm start`, dashboard lists open PRs across >=2 repos.
+- [ ] Review on a real open PR by someone else produces business
+      description + visual + findings without opening a terminal.
+- [ ] Update PR description works where permitted (original preserved,
+      generated section marked); where not permitted, comment/copy path
+      works and the UI says which path was used.
 - [ ] Approve/Reject from dashboard lands as the operator's vote in ADO,
       visible in ADO UI; identity shown before acting.
 - [ ] No secret in repo, config, logs, or run folders. PAT (if used) only
       in Windows Credential Manager.
-- [ ] NOT READY verdict blocks Open PR (override requires typing a reason,
-      recorded in run history).
+- [ ] Findings with severity block a one-click Approve (override requires
+      typing a reason, recorded in run history).
 - [ ] Cost: prepare run reuses gate evidence; no full-suite reruns.
 
 ## Risks / open questions for Opus on the work machine

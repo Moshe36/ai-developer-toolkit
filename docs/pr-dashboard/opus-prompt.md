@@ -13,9 +13,13 @@ are accessed read/branch/PR only via Azure DevOps, never copied in.
    placeholders, gitignored real config.
 3. Phase 2 of the pr skill must run as a fresh agent session with only
    branch+base+evidence. Prove it in the run history.
-4. Approve/Reject = ADO reviewer vote as the operator; show identity
-   before acting; draft-first PR creation; NOT READY blocks Open PR
-   unless override reason typed and recorded.
-5. Verify on a real repo/branch end-to-end (prepare -> draft PR -> vote),
+4. V1 = open PRs by others: list across repos, fresh-session review,
+   update PR description where permitted (original preserved, generated
+   section marked), else comment/copy path with clear UI. Approve/Reject
+   = ADO reviewer vote as the operator; show identity before acting;
+   severe findings block one-click Approve unless override reason typed
+   and recorded. Creating new PRs is phase 2 - do not build it yet.
+5. Verify on a real open PR by someone else end-to-end (list -> review ->
+   update description or comment -> vote),
    with evidence. English .md only. Do not touch instructions/SHARED.md.
 6. Report: what works, what is stubbed, cost per prepare run, next slice.
