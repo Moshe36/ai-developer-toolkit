@@ -30,6 +30,10 @@ test('editedPaths reads file headers from a Codex apply_patch', () => {
     assert.deepEqual(editedPaths('apply_patch', { command: patch }, root), [resolve(root, 'src/A.java'), resolve(root, 'src/B.ts')]);
 });
 
+test('editedPaths reads file headers from an OpenCode patchText', () => {
+    assert.deepEqual(editedPaths('patch', { patchText: '*** Begin Patch\n*** Delete File: old.js\n*** End Patch' }, root), [resolve(root, 'old.js')]);
+});
+
 test('editedPaths dedupes MultiEdit files', () => {
     assert.deepEqual(editedPaths('MultiEdit', { files: [{ path: 'a.ts' }, { path: 'a.ts' }] }, root), [resolve(root, 'a.ts')]);
 });
@@ -216,4 +220,13 @@ test('gate is off with VERIFY_GATE=off', async () => {
     } finally {
         delete process.env.VERIFY_GATE;
     }
+});
+
+test('gate resets the block counter once the agent wrote its own evidence', async () => {
+    const dir = project({});
+    const tracking = logEdit(dir, 's', 'app.py', new Date(Date.now() - 60_000));
+    await gate(dir, 's');
+    writeFileSync(join(tracking, 'verified.log'), 'ran python app.py: ok');
+    assert.equal((await gate(dir, 's')).block, false);
+    assert.ok(!existsSync(join(tracking, 'verify-gate-blocks.log')));
 });
