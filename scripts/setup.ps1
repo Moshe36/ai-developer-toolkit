@@ -177,7 +177,7 @@ function Install-Ripgrep($binDir) {
 }
 
 function Install-LintTools($binDir, $templatesDir) {
-    # PMD and Checkstyle run from bin/ against any project; pr-prep passes the toolkit rulesets.
+    # PMD and Checkstyle run from bin/ against any project; the pr skill passes the toolkit rulesets.
     $tools = @(
         @{ name = "PMD";        repo = "pmd/pmd";               asset = '^pmd-dist-.*-bin\.zip$'; done = "$binDir\pmd\bin\pmd.bat" },
         @{ name = "Checkstyle"; repo = "checkstyle/checkstyle"; asset = '^checkstyle-.*-all\.jar$'; done = "$binDir\checkstyle-all.jar" }

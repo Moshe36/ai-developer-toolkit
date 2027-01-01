@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!-- House rules as code - Checkstyle fragment (backend complexity/size).
-     Run from the toolkit today (pr-prep); when a team adopts it, merge into the project config.
+     Run from the toolkit today (pr skill); when a team adopts it, merge into the project config.
      Start as warning, ratchet to error.
      Cognitive complexity needs PMD or Sonar; see pmd-house-rules.xml. -->
 <!DOCTYPE module PUBLIC
