@@ -1,9 +1,13 @@
 // House rules as code - ESLint flat config fragment.
-// Merge into eslint.config.mjs. Start as warn, ratchet to error per directory.
+// Merge into eslint.config.mjs after the typescript-eslint and eslint-plugin-react configs
+// (they register the @typescript-eslint/ and react/ rules). ESLint 9+.
+// Start as warn, ratchet to error per directory.
 // Mechanical rules live here so they can be deleted from prose guideline skills.
 export default [
   {
     files: ['src/**/*.{ts,tsx}'],
+    // describe/it callbacks are long and nested by design
+    ignores: ['**/*.test.{ts,tsx}', '**/*.spec.{ts,tsx}'],
     rules: {
       // Complexity budget (see docs/correction.md)
       complexity: ['warn', 10],
@@ -12,20 +16,28 @@ export default [
       'max-lines': ['warn', { max: 400, skipBlankLines: true, skipComments: true }],
       'max-params': ['warn', 4],
       'max-nested-callbacks': ['warn', 3],
-
-      // House rules that used to be prose
+    },
+  },
+  {
+    files: ['src/**/*.{ts,tsx}'],
+    rules: {
+      // House rules that used to be prose (frontend-dev-guidelines "Never")
       '@typescript-eslint/no-explicit-any': 'error',
       'react/no-array-index-key': 'error',
+    },
+  },
+  {
+    // Components use the feature hook that wraps a generated hook, never the generated hook itself.
+    // Generated *Dto types stay importable. Editing generated files is a codegen diff check, not a lint rule.
+    // shortcut: matches the @/ alias only, not relative paths; add a relative group if the repo uses them.
+    files: ['src/features/**/components/**/*.{ts,tsx}'],
+    rules: {
       'no-restricted-imports': ['error', {
-        patterns: [
-          // Feature isolation: import another feature only via its public index.
-          // Adjust the group patterns to the actual feature layout.
-          { group: ['@/features/*/components/*', '@/features/*/hooks/*'],
-            message: 'Import from the feature public index, not its internals.' },
-          // Generated GraphQL types are read-only; edit the .graphql file and re-run codegen.
-          { group: ['**/generatedTypes/*'], importNames: ['*'],
-            message: 'Generated types: change the .graphql operation and re-run codegen instead.' },
-        ],
+        patterns: [{
+          group: ['@/backendApi/graphql/generatedTypes/*'],
+          importNamePattern: '^use',
+          message: 'Wrap the generated hook in a feature hook (features/<name>/hooks) and use that.',
+        }],
       }],
     },
   },
