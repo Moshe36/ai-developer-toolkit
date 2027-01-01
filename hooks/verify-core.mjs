@@ -177,6 +177,7 @@ function agentMustVerify(files, verifiedLog) {
         '',
         `Run the relevant checks, then write what ran and its result to ${verifiedLog}.`,
         'If verification is genuinely blocked, write "BLOCKED: <exact blocker>" plus the manual steps to that file instead.',
+        'Cost discipline: evidence <= 30 lines, verify only the changed slice, reuse test output already produced this session instead of re-running passing suites.',
     ].join('\n');
 }
 

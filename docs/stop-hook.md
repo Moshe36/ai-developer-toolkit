@@ -61,6 +61,15 @@ execution policy).
 - VS Code reads `~/.claude/settings.json` too if `chat.useClaudeHooks` is on; the gate would then
   run twice. It is off by default.
 
+## Cost
+
+- The hooks and plugin are local scripts: zero tokens.
+- No edits, docs-only edits, or a passing fast check: zero model calls.
+- A failing check: one block carrying only the last 30 lines of output.
+- No auto check for the project: the agent verifies, with evidence kept to 30 lines or fewer, only the
+  changed slice, and reusing test output it already has.
+- Bounded by max 2 blocks in a row and the 90 s check budget. The full suite costs time only on push.
+
 ## Tests
 
 `node --test hooks/`
