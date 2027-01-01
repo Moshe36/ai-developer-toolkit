@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
@@ -123,4 +123,65 @@ export function runCheck(check, timeoutMs) {
         child.on('close', code => finish(code === 0 ? 'pass' : INCONCLUSIVE_OUTPUT.test(output) ? 'inconclusive' : 'fail'));
         const timer = setTimeout(() => { killTree(child); finish('inconclusive'); }, timeoutMs);
     });
+}
+
+const FAST_CHECK_TIMEOUT_MS = 90_000;
+const MAX_BLOCKS = 2;
+
+function codeFilesEditedSince(editedLog, sinceMs) {
+    if (!existsSync(editedLog)) return [];
+    const files = readFileSync(editedLog, 'utf-8').split(/\r?\n/)
+        .map(line => line.split('\t'))
+        .filter(([timestamp, , path]) => path && isCodeFile(path) && Date.parse(timestamp) > sinceMs)
+        .map(([, , path]) => path);
+    return [...new Set(files)];
+}
+
+function lastPassMs(verifiedLog) {
+    return existsSync(verifiedLog) ? statSync(verifiedLog).mtimeMs : 0;
+}
+
+function countBlocks(counterFile) {
+    return existsSync(counterFile) ? readFileSync(counterFile, 'utf-8').split('\n').filter(Boolean).length : 0;
+}
+
+function agentMustVerify(files, verifiedLog) {
+    return [
+        `Verification gate: ${files.length} code file(s) edited with no automatic check for this project:`,
+        ...files.slice(0, 10).map(p => `  - ${p}`),
+        '',
+        `Run the relevant checks, then write what ran and its result to ${verifiedLog}.`,
+        'If verification is genuinely blocked, write "BLOCKED: <exact blocker>" plus the manual steps to that file instead.',
+    ].join('\n');
+}
+
+function commandLine(check) {
+    return [check.command, ...check.args].join(' ');
+}
+
+export async function gate(projectDir, sessionId, { timeoutMs = FAST_CHECK_TIMEOUT_MS, run = runCheck } = {}) {
+    if (process.env.VERIFY_GATE === 'off') return { block: false };
+    const dir = trackingDir(projectDir, sessionId);
+    const verifiedLog = join(dir, 'verified.log');
+    const counterFile = join(dir, 'verify-gate-blocks.log');
+
+    const files = codeFilesEditedSince(join(dir, 'edited-files.log'), lastPassMs(verifiedLog));
+    if (files.length === 0) return { block: false };
+    if (countBlocks(counterFile) >= MAX_BLOCKS) return { block: false, note: 'gate limit reached' };
+
+    const check = detectFastCheck(projectDir, files);
+    if (!check) {
+        appendFileSync(counterFile, `${new Date().toISOString()}\n`);
+        return { block: true, reason: agentMustVerify(files, verifiedLog) };
+    }
+
+    const result = await run(check, timeoutMs);
+    if (result.status === 'fail') {
+        appendFileSync(counterFile, `${new Date().toISOString()}\n`);
+        return { block: true, reason: `Fast check failed: ${commandLine(check)}\n${result.tail}\nFix it. The check re-runs automatically when you stop.` };
+    }
+    const evidence = `${new Date().toISOString()}\t${result.status}\t${commandLine(check)}\t${result.ms}ms\n`;
+    writeFileSync(verifiedLog, result.status === 'pass' ? evidence : `${evidence}${result.tail}\n`);
+    rmSync(counterFile, { force: true });
+    return { block: false, note: `fast check ${result.status}` };
 }
