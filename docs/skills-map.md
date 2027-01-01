@@ -25,6 +25,10 @@ caveman (always on per SHARED), teach, writing-clearly-and-concisely.
 ## Overlap watch
 - pr-prep + pr-author merged into one `pr` skill (2027-01-01): phase 2
   must spawn a fresh subagent; watch that it actually does.
-- session-protocol vs Superpowers: protocol is the wrapper (open/close,
-  state on disk); Superpowers is the inner spec/plan flow. Watch duplication.
-- verify-app vs pr-prep: pr phase 1 calls verify-app; never inline its rules.
+- session-protocol vs Superpowers: trimmed 2027-01-01 to what Superpowers
+  lacks (resume from handoff, cost/loop stops, close handoff); it replaced
+  `/dev-docs-update`. Skills are model-invoked: no harness fires it at
+  session start on its own; Copilot IntelliJ should read `~/.agents/skills`
+  but open bugs (copilot-intellij-feedback #1517, #2105) say global skills
+  do not load there. Name it in the first message.
+- verify-app vs pr: phase 1 calls verify-app; never inline its rules.

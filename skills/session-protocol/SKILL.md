@@ -1,29 +1,30 @@
 ---
 name: session-protocol
-description: Use at the start of any development session and whenever context feels polluted, the task changed mid-session, or the agent is looping - to open clean, work in slices, and close with state on disk. Not for one-question chats.
+description: Use at the start of every coding session (first message of a new chat on a task), when resuming work from a handoff, when context feels polluted or the agent is looping, and before ending a session - to resume from state on disk and leave a handoff. Not for one-question chats.
 ---
 
 # Session protocol
 
-## Open (2 minutes, agent does it)
-1. State the goal in one sentence and the slice you will finish this session.
-2. Read state on disk before code: spec/plan, last verified.log, corrections
-   log tail. Do not re-derive what is already written.
-3. Baseline: run the fast check on the untouched tree. Red baseline = report
-   it, fix or quarantine before building on it.
+Thin wrapper only. Superpowers owns the inner flow: spec/plan (writing-plans),
+baseline (using-git-worktrees), per-task gate, stop rules and ledger
+(executing-plans), fresh context per task (subagent-driven-development),
+3-failed-fixes rule (systematic-debugging). Do not restate them here.
 
-## Work
-- One slice at a time. Finish = gate green + evidence, then next slice.
-- Fresh context per slice when the harness allows (subagent/worktree);
-  the plan file is the memory, not the chat.
-- Stop and ask when: requirements conflict, a guardrail blocks twice,
-  the fix needs a decision only the human owns, or cost is about to 2x.
-  Otherwise decide, note the decision in the plan, keep moving.
-- Loop detector: same error 3 times, or re-reading the same files, means
-  stop, write what is known to the plan, restart the slice fresh.
+## Open
+1. Goal and the slice this session finishes, one sentence each.
+2. Resume from disk, not chat: the plan ledger or the last handoff line in
+   the task queue. Do not re-derive what is already written.
 
-## Close (agent does it)
-1. pr-prep verdict or explicit NOT READY with what remains.
-2. Update plan/state files: done, next slice, open decisions, corrections
-   that still need `/correct`.
-3. One-line handoff a fresh session can start from without this chat.
+## Work - only what Superpowers does not cover
+- Sessions without a plan (queue size S): the queue line's acceptance checks
+  are the spec; the verify gate is the per-slice check.
+- Stop and ask when cost is about to 2x the estimate.
+- Re-reading the same files with no new edit = looping: write what is known
+  to the plan/handoff, restart the slice fresh.
+
+## Close
+1. Ready for review: `pr` skill phase 1 verdict. Otherwise NOT READY plus
+   what remains.
+2. Corrections from this session: `/correct` now, or list them as open.
+3. One handoff line in the task queue's In progress entry: done, next
+   slice, open decisions. A fresh session starts from it without this chat.
