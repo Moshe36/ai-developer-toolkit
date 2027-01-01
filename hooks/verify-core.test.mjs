@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { detectFastCheck, detectFullSuite, editedPaths, isCodeFile, runCheck } from './verify-core.mjs';
+import { appendFileSync, existsSync } from 'node:fs';
+import { detectFastCheck, detectFullSuite, editedPaths, gate, isCodeFile, runCheck, trackingDir } from './verify-core.mjs';
 
 function project(files) {
     const dir = mkdtempSync(join(tmpdir(), 'verify-core-'));
@@ -122,4 +123,97 @@ test('runCheck keeps only the last 30 lines', async () => {
     const lines = r.tail.split('\n');
     assert.equal(lines.length, 30);
     assert.equal(lines.at(-1), 'line50');
+});
+
+function logEdit(dir, session, file, at = new Date()) {
+    const tracking = trackingDir(dir, session);
+    mkdirSync(tracking, { recursive: true });
+    appendFileSync(join(tracking, 'edited-files.log'), `${at.toISOString()}\tEdit\t${join(dir, file)}\n`);
+    return tracking;
+}
+
+const vitestProject = () => project({ 'package.json': '{"devDependencies":{"vitest":"1"}}' });
+const stub = status => {
+    const calls = [];
+    const run = async check => { calls.push(check); return { status, tail: `tail-${status}`, ms: 5 }; };
+    return { run, calls };
+};
+
+test('gate allows stop when nothing was edited', async () => {
+    assert.deepEqual(await gate(vitestProject(), 's'), { block: false });
+});
+
+test('gate allows stop after docs-only edits without running anything', async () => {
+    const dir = vitestProject();
+    logEdit(dir, 's', 'README.md');
+    const { run, calls } = stub('fail');
+    assert.equal((await gate(dir, 's', { run })).block, false);
+    assert.equal(calls.length, 0);
+});
+
+test('gate blocks with the failure tail and lets go after two blocks', async () => {
+    const dir = vitestProject();
+    logEdit(dir, 's', 'src/A.ts');
+    const { run } = stub('fail');
+    const first = await gate(dir, 's', { run });
+    assert.equal(first.block, true);
+    assert.match(first.reason, /tail-fail/);
+    assert.equal((await gate(dir, 's', { run })).block, true);
+    assert.equal((await gate(dir, 's', { run })).block, false);
+});
+
+test('gate records a pass and resets the block counter', async () => {
+    const dir = vitestProject();
+    const tracking = logEdit(dir, 's', 'src/A.ts');
+    await gate(dir, 's', stub('fail'));
+    assert.equal((await gate(dir, 's', stub('pass'))).block, false);
+    assert.ok(existsSync(join(tracking, 'verified.log')));
+    assert.ok(!existsSync(join(tracking, 'verify-gate-blocks.log')));
+});
+
+test('gate allows stop when the check is inconclusive', async () => {
+    const dir = vitestProject();
+    logEdit(dir, 's', 'src/A.ts');
+    assert.equal((await gate(dir, 's', stub('inconclusive'))).block, false);
+});
+
+test('gate checks every file edited since the last pass, across failures', async () => {
+    const dir = vitestProject();
+    logEdit(dir, 's', 'src/A.ts');
+    await gate(dir, 's', stub('fail'));
+    logEdit(dir, 's', 'src/B.ts');
+    const { run, calls } = stub('fail');
+    await gate(dir, 's', { run });
+    assert.ok(calls[0].args.includes(join(dir, 'src/A.ts')));
+    assert.ok(calls[0].args.includes(join(dir, 'src/B.ts')));
+});
+
+test('gate re-checks only files edited after the last pass', async () => {
+    const dir = vitestProject();
+    logEdit(dir, 's', 'src/A.ts', new Date(Date.now() - 60_000));
+    await gate(dir, 's', stub('pass'));
+    logEdit(dir, 's', 'src/B.ts', new Date(Date.now() + 60_000));
+    const { run, calls } = stub('pass');
+    await gate(dir, 's', { run });
+    assert.ok(!calls[0].args.includes(join(dir, 'src/A.ts')));
+    assert.ok(calls[0].args.includes(join(dir, 'src/B.ts')));
+});
+
+test('gate asks the agent to verify when no check can be detected', async () => {
+    const dir = project({});
+    logEdit(dir, 's', 'app.py');
+    const r = await gate(dir, 's');
+    assert.equal(r.block, true);
+    assert.match(r.reason, /verified\.log/);
+});
+
+test('gate is off with VERIFY_GATE=off', async () => {
+    const dir = project({});
+    logEdit(dir, 's', 'app.py');
+    process.env.VERIFY_GATE = 'off';
+    try {
+        assert.equal((await gate(dir, 's')).block, false);
+    } finally {
+        delete process.env.VERIFY_GATE;
+    }
 });
