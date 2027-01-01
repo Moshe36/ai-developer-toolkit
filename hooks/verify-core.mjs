@@ -114,7 +114,7 @@ export function detectFastCheck(projectDir, changedFiles) {
     return pkg ? npmFastCheck(projectDir, pkg, changedFiles) : null;
 }
 
-function isInside(projectDir, file) {
+export function isInside(projectDir, file) {
     return pathKey(file).startsWith(pathKey(projectDir) + sep);
 }
 
@@ -207,6 +207,13 @@ function countBlocks(counterFile) {
     return existsSync(counterFile) ? readFileSync(counterFile, 'utf-8').split('\n').filter(Boolean).length : 0;
 }
 
+// The block counter is reset on every pass; gate-history.log is append-only so gate-stats can count blocks.
+function recordBlock(dir, counterFile, kind) {
+    const at = new Date().toISOString();
+    appendFileSync(counterFile, `${at}\n`);
+    appendFileSync(join(dir, 'gate-history.log'), `${at}\tblock\t${kind}\n`);
+}
+
 function agentMustVerify(files, verifiedLog) {
     return [
         `Verification gate: ${files.length} code file(s) edited with no automatic check for this project:`,
@@ -243,14 +250,14 @@ export async function gate(projectDir, sessionId, { timeoutMs = FAST_CHECK_TIMEO
         const remainingMs = deadline - Date.now();
         const result = remainingMs > 0 ? await run(check, remainingMs) : { status: 'inconclusive', tail: 'skipped: time budget used up', ms: 0 };
         if (result.status === 'fail') {
-            appendFileSync(counterFile, `${new Date().toISOString()}\n`);
+            recordBlock(dir, counterFile, 'check-failed');
             return { block: true, reason: `Fast check failed: ${commandLine(check)} (in ${check.cwd})\n${result.tail}\nFix it. The check re-runs automatically when you stop.` };
         }
         evidence += `${new Date().toISOString()}\t${result.status}\t${commandLine(check)}\t${result.ms}ms\n${result.status === 'pass' ? '' : `${result.tail}\n`}`;
     }
     // the agent's own evidence in verified.log then covers the checked files too; they just passed
     if (uncovered.length > 0) {
-        appendFileSync(counterFile, `${new Date().toISOString()}\n`);
+        recordBlock(dir, counterFile, 'agent-must-verify');
         return { block: true, reason: agentMustVerify(uncovered, verifiedLog) };
     }
     writeFileSync(verifiedLog, evidence);

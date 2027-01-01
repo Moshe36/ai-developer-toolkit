@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- House rules as code - PMD ruleset fragment (backend). PMD 7+.
+     Only what Checkstyle does not cover: cognitive complexity and god classes.
+     Size, parameters and cyclomatic complexity live in checkstyle-house-rules.xml.
+     Start low priority, ratchet up per module. -->
+<ruleset name="house-rules"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+  <description>Complexity and design budget for agent-written backend code.</description>
+
+  <rule ref="category/java/design.xml/CognitiveComplexity">
+    <priority>3</priority>
+    <properties>
+      <property name="reportLevel" value="15"/>
+    </properties>
+  </rule>
+  <rule ref="category/java/design.xml/GodClass">
+    <priority>3</priority>
+  </rule>
+</ruleset>

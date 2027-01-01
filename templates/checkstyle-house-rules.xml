@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<!-- House rules as code - Checkstyle fragment (backend complexity/size).
+     Run from the toolkit today (pr-prep); when a team adopts it, merge into the project config.
+     Start as warning, ratchet to error.
+     Cognitive complexity needs PMD or Sonar; see pmd-house-rules.xml. -->
+<!DOCTYPE module PUBLIC
+  "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN"
+  "https://checkstyle.org/dtds/configuration_1_3.dtd">
+<module name="Checker">
+  <module name="TreeWalker">
+    <module name="CyclomaticComplexity">
+      <property name="max" value="10"/>
+      <property name="severity" value="warning"/>
+    </module>
+    <module name="NPathComplexity">
+      <property name="max" value="200"/>
+      <property name="severity" value="warning"/>
+    </module>
+    <module name="MethodLength">
+      <property name="max" value="60"/>
+      <property name="countEmpty" value="false"/>
+      <property name="severity" value="warning"/>
+    </module>
+    <module name="ParameterNumber">
+      <property name="max" value="4"/>
+      <property name="severity" value="warning"/>
+    </module>
+    <module name="NestedIfDepth">
+      <property name="max" value="3"/>
+      <property name="severity" value="warning"/>
+    </module>
+    <module name="NestedTryDepth">
+      <property name="max" value="2"/>
+      <property name="severity" value="warning"/>
+    </module>
+    <module name="BooleanExpressionComplexity">
+      <property name="max" value="4"/>
+      <property name="severity" value="warning"/>
+    </module>
+  </module>
+  <module name="FileLength">
+    <property name="max" value="600"/>
+    <property name="severity" value="warning"/>
+  </module>
+</module>

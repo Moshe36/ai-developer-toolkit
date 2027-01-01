@@ -176,6 +176,46 @@ function Install-Ripgrep($binDir) {
     }
 }
 
+function Install-LintTools($binDir, $templatesDir) {
+    # PMD and Checkstyle run from bin/ against any project; pr-prep passes the toolkit rulesets.
+    $tools = @(
+        @{ name = "PMD";        repo = "pmd/pmd";               asset = '^pmd-dist-.*-bin\.zip$'; done = "$binDir\pmd\bin\pmd.bat" },
+        @{ name = "Checkstyle"; repo = "checkstyle/checkstyle"; asset = '^checkstyle-.*-all\.jar$'; done = "$binDir\checkstyle-all.jar" }
+    )
+    foreach ($tool in $tools) {
+        if (Test-Path -LiteralPath $tool.done) { Write-Log "SKIP" "$($tool.name) already installed" $tool.done; continue }
+        try {
+            $release = Invoke-WebRequest -Uri "https://api.github.com/repos/$($tool.repo)/releases/latest" -UseBasicParsing | ConvertFrom-Json
+            $url = ($release.assets | Where-Object { $_.name -match $tool.asset } | Select-Object -First 1).browser_download_url
+            if ($tool.name -eq "Checkstyle") {
+                Invoke-WebRequest -Uri $url -OutFile $tool.done -UseBasicParsing
+            } else {
+                $zip = "$env:TEMP\pmd-dist.zip"
+                $tmpDir = "$env:TEMP\pmd-extract"
+                Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+                if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force }
+                Expand-Archive -LiteralPath $zip -DestinationPath $tmpDir -Force
+                Move-Item -LiteralPath (Get-ChildItem -LiteralPath $tmpDir -Directory | Select-Object -First 1).FullName -Destination "$binDir\pmd"
+                Remove-Item -LiteralPath $tmpDir, $zip -Recurse -Force
+            }
+            Write-Log "OK" "$($tool.name) installed" "$($release.tag_name) -> $($tool.done)"
+        } catch {
+            Write-Log "SKIP" "$($tool.name) download failed" "$_"
+        }
+    }
+
+    try {
+        Push-Location $templatesDir
+        npm.cmd install --no-audit --no-fund --loglevel=error 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Log "OK" "ESLint house rules installed" "$templatesDir\node_modules" }
+        else { Write-Log "SKIP" "npm install failed in $templatesDir (exit $LASTEXITCODE)" }
+    } catch {
+        Write-Log "SKIP" "npm not available; ESLint house rules not installed" "$_"
+    } finally {
+        Pop-Location
+    }
+}
+
 function Install-GH {
     if (Get-Command gh -ErrorAction SilentlyContinue) {
         $version = gh --version 2>&1 | Select-Object -First 1
@@ -334,6 +374,15 @@ Write-Log "INFO" "Installing ripgrep..."
 $binDir = "$repo\bin"
 Install-Ripgrep $binDir
 Add-BinToUserPath $binDir
+
+Write-Host ""
+Write-Log "INFO" "Installing house-rule linters (PMD, Checkstyle, ESLint)..."
+Install-LintTools $binDir "$repo\templates"
+
+# Commands and skills run in other projects; they find toolkit files (corrections log, rulesets) through this.
+[Environment]::SetEnvironmentVariable("AI_TOOLKIT", $repo, "User")
+$env:AI_TOOLKIT = $repo
+Write-Log "OK" "AI_TOOLKIT set" $repo
 
 Write-Host ""
 Write-Log "INFO" "Installing GitHub CLI..."
