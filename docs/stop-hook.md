@@ -33,3 +33,13 @@ Windows: point the command at `verify-gate.ps1` instead.
   the verify-app agent (independent, evidence-only output) is for.
 - Other tools (Copilot/OpenCode/Codex) have no equivalent Stop hook; there the
   SHARED.md rule and PR evidence package carry the same requirement.
+
+## Cost
+
+The hook itself is a local script: zero tokens. It only spends when it blocks,
+and then the spend is the verification run itself, not paperwork: one small
+evidence file (<= 30 lines), no extra reads beyond the tracker log it already
+keeps. If the agent already verified during the task, writing the evidence is
+nearly free. The real cost appears only where verification was being skipped -
+which is exactly the spend the gate exists to force, and it is bounded by
+max 2 blocks, docs-only pass, and changed-slice-only scope.
