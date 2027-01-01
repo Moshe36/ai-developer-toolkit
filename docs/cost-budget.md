@@ -45,3 +45,22 @@ budget, it gets tuned down or removed, however good it sounds.
 Target: total framework overhead under ~10% of development time, trending
 down as guardrails replace review rounds. Anything trending toward 2x is a
 defect in the framework, treated like a defect in the product.
+
+## Who runs what
+
+Everything runs through the agent, not by hand. The human's only jobs are
+decisions: approving guardrails, merging, tuning thresholds.
+
+| Check | Runner | When |
+|---|---|---|
+| Fast check (related tests, typecheck) | Verify-gate script, automatic | Agent tries to stop after code edits |
+| Lint/complexity, Checkstyle/PMD, ArchUnit | Agent via `pr-prep` skill (changed files/modules) | Before PR |
+| Verify real surface | Agent via verify-app skill/agent | Before PR (reuses gate evidence) |
+| Corrections sweep | Agent via `/correct` inside pr-prep | Before PR |
+| Evidence package | Agent via pr-prep + PR template | Before PR |
+| Full suite | Pre-push script, then CI | Push / PR |
+| Gate stats + weekly metrics | Agent runs `gate-stats.mjs` on request | Weekly, 5 min |
+| Golden-task evals | Agent, on framework/model change | Event-driven |
+
+CI remains the independent last line. pr-prep exists so CI and reviewers
+rarely find what the agent could have caught in seconds.
