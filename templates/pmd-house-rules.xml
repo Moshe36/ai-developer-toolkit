@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- House rules as code - PMD ruleset fragment (backend).
+     Cognitive complexity and design smells Checkstyle does not cover.
+     Start low priority, ratchet up per module. -->
+<ruleset name="house-rules"
+         xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://pmd.sourceforge.net/ruleset/2.0.0 https://pmd.sourceforge.io/ruleset_2_0_0.xsd">
+  <description>Complexity and design budget for agent-written backend code.</description>
+
+  <rule ref="category/java/design.xml/CognitiveComplexity">
+    <priority>3</priority>
+    <properties>
+      <property name="reportLevel" value="15"/>
+    </properties>
+  </rule>
+  <rule ref="category/java/design.xml/CyclomaticComplexity">
+    <priority>3</priority>
+    <properties>
+      <property name="methodReportLevel" value="10"/>
+      <property name="classReportLevel" value="80"/>
+    </properties>
+  </rule>
+  <rule ref="category/java/design.xml/GodClass">
+    <priority>3</priority>
+  </rule>
+  <rule ref="category/java/design.xml/ExcessiveMethodLength">
+    <priority>3</priority>
+    <properties>
+      <property name="minimum" value="60"/>
+    </properties>
+  </rule>
+  <rule ref="category/java/design.xml/ExcessiveParameterList">
+    <priority>3</priority>
+    <properties>
+      <property name="minimum" value="5"/>
+    </properties>
+  </rule>
+  <rule ref="category/java/design.xml/CouplingBetweenObjects">
+    <priority>4</priority>
+  </rule>
+  <rule ref="category/java/errorprone.xml/AvoidFieldNameMatchingMethodName">
+    <priority>4</priority>
+  </rule>
+  <rule ref="category/java/bestpractices.xml/UnusedPrivateMethod">
+    <priority>3</priority>
+  </rule>
+  <rule ref="category/java/bestpractices.xml/UnusedImports">
+    <priority>2</priority>
+  </rule>
+</ruleset>
