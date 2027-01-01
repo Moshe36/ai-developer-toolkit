@@ -209,6 +209,7 @@ test('gate asks the agent to verify when no check can be detected', async () => 
     const r = await gate(dir, 's');
     assert.equal(r.block, true);
     assert.match(r.reason, /verified\.log/);
+    assert.match(r.reason, /30 lines/);
 });
 
 test('gate is off with VERIFY_GATE=off', async () => {
