@@ -42,6 +42,7 @@ try {
         `(commands run + results, states checked/not checked) to ${verifiedLog}.`,
         'If verification is genuinely blocked, write "BLOCKED: <exact blocker>" plus the manual steps to that file instead.',
         'Inspection is not verification. Do not claim done without evidence.',
+        'Cost discipline: evidence <= 30 lines, verify only the changed slice, reuse test output already produced this session instead of re-running passing suites.',
     ].join('\n');
 
     console.log(JSON.stringify({ decision: 'block', reason }));
