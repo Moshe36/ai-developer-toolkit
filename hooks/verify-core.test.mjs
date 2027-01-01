@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { detectFastCheck, detectFullSuite, editedPaths, fastChecks, gate, hookInput, isCodeFile, runCheck, trackingDir } from './verify-core.mjs';
 
 function project(files) {
@@ -250,6 +250,7 @@ test('gate records a pass and resets the block counter', async () => {
     assert.equal((await gate(dir, 's', stub('pass'))).block, false);
     assert.ok(existsSync(join(tracking, 'verified.log')));
     assert.ok(!existsSync(join(tracking, 'verify-gate-blocks.log')));
+    assert.match(readFileSync(join(tracking, 'gate-history.log'), 'utf-8'), /^\S+\tblock\tcheck-failed\n$/);
 });
 
 test('gate allows stop when the check is inconclusive', async () => {

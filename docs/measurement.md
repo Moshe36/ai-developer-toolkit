@@ -5,8 +5,11 @@ already produces, not from a benchmark suite built in the abstract.
 
 ## Sources (already on disk)
 
-1. **Verify-gate logs** - `.claude-dev/tracking/<session>/`: blocks, passes,
-   verified.log evidence. `hooks/gate-stats.mjs` aggregates them.
+1. **Verify-gate logs** - `.claude-dev/tracking/<session>/` in each project:
+   `edited-files.log`, `gate-history.log` (append-only blocks),
+   `verified.log` (latest evidence only; a later pass overwrites it).
+   `node <toolkit>/hooks/gate-stats.mjs <projectDir>` aggregates them.
+   The tracking directory is gitignored and per machine.
 2. **Corrections log** - `evals/corrections.log.md`, one line per `/correct`:
    date, category, guardrail level. Clusters = rules set too low.
 3. **PR outcomes** - review rounds per PR, defects found after merge.
