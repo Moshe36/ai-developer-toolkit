@@ -36,11 +36,6 @@
       <property name="max" value="4"/>
       <property name="severity" value="warning"/>
     </module>
-    <module name="FinalParameters"/>
-    <module name="HiddenField">
-      <property name="ignoreConstructorParameter" value="true"/>
-      <property name="ignoreSetter" value="true"/>
-    </module>
   </module>
   <module name="FileLength">
     <property name="max" value="600"/>

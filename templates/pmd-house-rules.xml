@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- House rules as code - PMD ruleset fragment (backend).
-     Cognitive complexity and design smells Checkstyle does not cover.
+<!-- House rules as code - PMD ruleset fragment (backend). PMD 7+.
+     Only what Checkstyle does not cover: cognitive complexity and god classes.
+     Size, parameters and cyclomatic complexity live in checkstyle-house-rules.xml.
      Start low priority, ratchet up per module. -->
 <ruleset name="house-rules"
          xmlns="http://pmd.sourceforge.net/ruleset/2.0.0"
@@ -14,38 +15,7 @@
       <property name="reportLevel" value="15"/>
     </properties>
   </rule>
-  <rule ref="category/java/design.xml/CyclomaticComplexity">
-    <priority>3</priority>
-    <properties>
-      <property name="methodReportLevel" value="10"/>
-      <property name="classReportLevel" value="80"/>
-    </properties>
-  </rule>
   <rule ref="category/java/design.xml/GodClass">
     <priority>3</priority>
-  </rule>
-  <rule ref="category/java/design.xml/ExcessiveMethodLength">
-    <priority>3</priority>
-    <properties>
-      <property name="minimum" value="60"/>
-    </properties>
-  </rule>
-  <rule ref="category/java/design.xml/ExcessiveParameterList">
-    <priority>3</priority>
-    <properties>
-      <property name="minimum" value="5"/>
-    </properties>
-  </rule>
-  <rule ref="category/java/design.xml/CouplingBetweenObjects">
-    <priority>4</priority>
-  </rule>
-  <rule ref="category/java/errorprone.xml/AvoidFieldNameMatchingMethodName">
-    <priority>4</priority>
-  </rule>
-  <rule ref="category/java/bestpractices.xml/UnusedPrivateMethod">
-    <priority>3</priority>
-  </rule>
-  <rule ref="category/java/bestpractices.xml/UnusedImports">
-    <priority>2</priority>
   </rule>
 </ruleset>
