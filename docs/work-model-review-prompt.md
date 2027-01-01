@@ -17,6 +17,6 @@ Check:
 3. What is still generic knowledge a strong model already has and should be deleted from all three drafts?
 4. Consistency with the backend-dev-guidelines format (trigger description, Before coding, House rules, Load by task, Done): where do the drafts deviate, and is the deviation justified?
 5. Verify-app: is anything unrealistic for a React+Apollo / Spring Boot on-prem stack, stated generically? Tighten wording only.
-6. Suggest the skill-rules.json entry for verify-app (keywords, intent patterns, enforcement) matching the existing file's style.
+6. Suggest the wording of verify-app's skill description so harnesses load it when they should.
 
 Output: findings grouped as Lost / Contradiction / Delete / Inconsistent, each with the toolkit file and line. Then a revised draft only where a finding requires it, as a diff. Keep everything generic — nothing proprietary.
