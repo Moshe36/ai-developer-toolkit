@@ -31,3 +31,24 @@ Checkstyle template (cyclomatic/NPath, method/file length, params, nesting),
 PMD template (cognitive complexity, god class, coupling, unused code).
 Gaps: SpotBugs/Error Prone for bug patterns, mutation testing (PIT) for test
 quality, API compatibility checks for GraphQL schema changes.
+
+## Second-pass additions (2027-01-01)
+
+Relevant practices found missing on re-check, added or queued:
+
+- **PR evidence template** (Simon Willison / Lauren Tan proof package):
+  `templates/pull-request-evidence.md`, capped at ~40 lines.
+- **Cost budget per layer** with kill criteria: `docs/cost-budget.md`.
+  Framework overhead target < ~10% of development time; 2x is a defect.
+- **Flaky-test quarantine**: a flaky test in the gate destroys trust in the
+  gate. Policy: quarantine within one day, owner + expiry date, gate treats
+  quarantined tests as inconclusive, never as pass. (Queued: needs the real
+  test setup to implement.)
+- **GraphQL schema compatibility check** in CI (breaking-change detection on
+  schema diff). (Queued: backend template, needs the real schema tooling.)
+- **Dead-code and import-graph checks** (knip, dependency-cruiser) as
+  weekly/nightly jobs, not in the stop gate - cost discipline.
+- **Context/session discipline** (fresh context per slice, state on disk,
+  signs from failures - Huntley/Hashimoto): partially covered by tracking
+  logs and corrections log; a one-page session protocol is queued behind
+  SHARED.md trim, to avoid adding prose before deleting prose.
