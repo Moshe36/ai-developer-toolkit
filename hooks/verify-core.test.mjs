@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { detectFastCheck, detectFullSuite, editedPaths, fastChecks, gate, hookInput, isCodeFile, runCheck, trackingDir } from './verify-core.mjs';
+import { activeQuarantine, detectFastCheck, detectFullSuite, editedPaths, fastChecks, gate, hookInput, isCodeFile, runCheck, trackingDir } from './verify-core.mjs';
 
 function project(files) {
     const dir = mkdtempSync(join(tmpdir(), 'verify-core-'));
@@ -67,7 +67,7 @@ test('fastChecks runs each file in the nested project that owns it', () => {
     const checks = fastChecks(dir, [java, ts]).checks;
     assert.deepEqual(checks.map(c => c.cwd), [join(dir, 'backend'), join(dir, 'frontend')]);
     assert.ok(checks[0].args.includes('-Dtest=A*Test'));
-    assert.deepEqual(checks[1].args, ['--no', 'vitest', 'related', '--run', ts]);
+    assert.deepEqual(checks[1].args, ['--no', '--', 'vitest', 'related', '--run', ts]);
 });
 
 test('fastChecks runs Maven from the reactor root, not the module', () => {
@@ -127,19 +127,19 @@ test('Maven change with no Java source only compiles tests', () => {
 test('npm with vitest runs related tests', () => {
     const dir = project({ 'package.json': '{"devDependencies":{"vitest":"1"}}' });
     const file = join(dir, 'src/a.ts');
-    assert.deepEqual(detectFastCheck(dir, [file]), { command: 'npx', args: ['--no', 'vitest', 'related', '--run', file], cwd: dir });
+    assert.deepEqual(detectFastCheck(dir, [file]), { command: 'npx', args: ['--no', '--', 'vitest', 'related', '--run', file], cwd: dir });
 });
 
 test('npm with jest finds related tests', () => {
     const dir = project({ 'package.json': '{"dependencies":{"jest":"29"}}' });
     const file = join(dir, 'a.js');
-    assert.deepEqual(detectFastCheck(dir, [file]).args, ['--no', 'jest', '--findRelatedTests', '--passWithNoTests', file]);
+    assert.deepEqual(detectFastCheck(dir, [file]).args, ['--no', '--', 'jest', '--passWithNoTests', '--findRelatedTests', file]);
 });
 
 test('npm without a test runner type-checks only when tsconfig exists', () => {
     assert.equal(detectFastCheck(project({ 'package.json': '{}' }), ['x.ts']), null);
     const dir = project({ 'package.json': '{}', 'tsconfig.json': '{}' });
-    assert.deepEqual(detectFastCheck(dir, ['x.ts']).args, ['--no', 'tsc', '--noEmit', '-p', '.']);
+    assert.deepEqual(detectFastCheck(dir, ['x.ts']).args, ['--no', '--', 'tsc', '--noEmit', '-p', '.']);
 });
 
 test('unknown project has no fast check or full suite', () => {
@@ -354,4 +354,39 @@ test('npm checks never install missing packages', () => {
 test('runCheck treats an npx refusal to install as inconclusive', async () => {
     const r = await runCheck(nodeCheck('console.error("npm error npx canceled due to missing packages");process.exit(1)'), 10_000);
     assert.equal(r.status, 'inconclusive');
+});
+
+test('quarantine keeps only well-formed entries that have not expired', () => {
+    const dir = project({ '.verify-quarantine': '# flaky\nFooTest alice 2027-01-31\nOldTest bob 2026-12-31\nNoOwnerTest\nBadDateTest carol soon\n' });
+    assert.deepEqual(activeQuarantine(dir, '2027-01-01'), ['FooTest']);
+    assert.deepEqual(activeQuarantine(project({}), '2027-01-01'), []);
+});
+
+test('Maven excludes quarantined tests from the related run', () => {
+    const dir = project({ 'pom.xml': '<project/>', '.verify-quarantine': 'FooTest alice 2999-01-01\n' });
+    const check = detectFastCheck(dir, [join(dir, 'src/main/java/x/Foo.java')]);
+    assert.equal(check.args[3], '-Dtest=Foo*Test,!FooTest');
+    assert.deepEqual(check.quarantined, ['FooTest']);
+    assert.equal(detectFastCheck(dir, [join(dir, 'pom.xml')]).quarantined, undefined);
+});
+
+test('vitest and jest exclude quarantined test files', () => {
+    const q = { '.verify-quarantine': 'a.test alice 2999-01-01\n' };
+    assert.ok(detectFastCheck(project({ ...q, 'package.json': '{"devDependencies":{"vitest":"1"}}' }), ['a.ts']).args.includes('--exclude=**/a.test.*'));
+    assert.ok(detectFastCheck(project({ ...q, 'package.json': '{"dependencies":{"jest":"29"}}' }), ['a.js']).args.includes('--testPathIgnorePatterns=a.test\\.'));
+});
+
+test('gate reports a pass with quarantined tests as inconclusive, never as pass', async () => {
+    const dir = project({ 'package.json': '{"devDependencies":{"vitest":"1"}}', '.verify-quarantine': 'ATest alice 2999-01-01\n' });
+    const tracking = logEdit(dir, 's', 'src/A.ts');
+    assert.equal((await gate(dir, 's', stub('pass'))).block, false);
+    const evidence = readFileSync(join(tracking, 'verified.log'), 'utf-8');
+    assert.match(evidence, /\tinconclusive\t/);
+    assert.match(evidence, /quarantined, not run: ATest/);
+});
+
+test('gate still blocks on a real failure while tests are quarantined', async () => {
+    const dir = project({ 'package.json': '{"devDependencies":{"vitest":"1"}}', '.verify-quarantine': 'ATest alice 2999-01-01\n' });
+    logEdit(dir, 's', 'src/A.ts');
+    assert.equal((await gate(dir, 's', stub('fail'))).block, true);
 });

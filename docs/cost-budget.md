@@ -13,7 +13,10 @@ budget, it gets tuned down or removed, however good it sounds.
 | Full suite | `git push` only | Existing suite time, `--no-verify` escape | Zero during development |
 | `/correct` | Only when a correction actually happens | One guardrail, evidence <= 30 lines | 2-5 min, replaces re-explaining the same correction forever |
 | Rules as code (ESLint/Checkstyle/PMD/ArchUnit) | Changed files in gate/CI | Incremental only; never full-repo lint in the dev loop | Sub-second to seconds; zero tokens (and deletes prose rules, saving tokens every load) |
-| Measurement (weekly) | Once a week | 5 min, script-aggregated | 5 min/week |
+| Measurement (weekly) | Once a week, via `weekly-hygiene` | 5 min, script-aggregated, report <= 60 lines | 5 min/week |
+| Session protocol | Session open/close | Read plan/handoff only, write one handoff line; no baseline run, no log tails | Seconds; replaced `/dev-docs-update` |
+| `pr` phase 2 | Once per PR | One fresh subagent, reads diff once, re-runs nothing | One short run per PR |
+| Flaky quarantine | Gate run in a project with `.verify-quarantine` | Adds exclude args only; expiry forces the test back | Zero |
 | Golden-task evals | Only when a framework layer or model changes | 5-10 tasks, scripted checks | One run per change, not per task, not scheduled |
 | Guideline skills | Loaded by task | Local rules only; generic content deleted | Net negative: trimmed skills cost fewer tokens than before |
 
@@ -54,13 +57,13 @@ decisions: approving guardrails, merging, tuning thresholds.
 | Check | Runner | When |
 |---|---|---|
 | Fast check (related tests, typecheck) | Verify-gate script, automatic | Agent tries to stop after code edits |
-| Lint/complexity, Checkstyle/PMD, ArchUnit | Agent via `pr-prep` skill (changed files/modules) | Before PR |
+| Lint/complexity, Checkstyle/PMD, ArchUnit | Agent via `pr` skill phase 1 (changed files/modules) | Before PR |
 | Verify real surface | Agent via verify-app skill/agent | Before PR (reuses gate evidence) |
-| Corrections sweep | Agent via `/correct` inside pr-prep | Before PR |
-| Evidence package | Agent via pr-prep + PR template | Before PR |
+| Corrections sweep | Agent via `/correct` inside `pr` phase 1 | Before PR |
+| Evidence package | Agent via `pr` skill + PR template | Before PR |
 | Full suite | Pre-push script, then CI | Push / PR |
-| Gate stats + weekly metrics | Agent runs `gate-stats.mjs` on request | Weekly, 5 min |
+| Gate stats + weekly metrics | Agent via `weekly-hygiene` | Weekly, 5 min |
 | Golden-task evals | Agent, on framework/model change | Event-driven |
 
-CI remains the independent last line. pr-prep exists so CI and reviewers
+CI remains the independent last line. The `pr` skill exists so CI and reviewers
 rarely find what the agent could have caught in seconds.

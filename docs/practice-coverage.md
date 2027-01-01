@@ -42,8 +42,9 @@ Relevant practices found missing on re-check, added or queued:
   Framework overhead target < ~10% of development time; 2x is a defect.
 - **Flaky-test quarantine**: a flaky test in the gate destroys trust in the
   gate. Policy: quarantine within one day, owner + expiry date, gate treats
-  quarantined tests as inconclusive, never as pass. (Queued: needs the real
-  test setup to implement.)
+  quarantined tests as inconclusive, never as pass. Implemented in
+  `hooks/verify-core.mjs` via `.verify-quarantine`; proven 2027-01-01 on
+  throwaway Maven (Surefire 3.5.3), Jest 30 and Vitest 5 projects on Windows.
 - **GraphQL schema compatibility check** in CI (breaking-change detection on
   schema diff). (Queued: backend template, needs the real schema tooling.)
 - **Dead-code and import-graph checks** (knip, dependency-cruiser) as

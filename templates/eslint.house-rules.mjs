@@ -1,5 +1,5 @@
 // House rules as code - ESLint flat config fragment.
-// Run from the toolkit through eslint.config.mjs today (pr-prep). When a team adopts it,
+// Run from the toolkit through eslint.config.mjs today (pr skill). When a team adopts it,
 // merge into its eslint.config.mjs after the typescript-eslint and eslint-plugin-react configs
 // (they register the @typescript-eslint/ and react/ rules). ESLint 9+.
 // Start as warn, ratchet to error per directory.

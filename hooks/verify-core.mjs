@@ -84,15 +84,31 @@ function relatedTestPattern(file) {
     return file.split(sep).join('/').includes('/src/test/') ? name : `${name}*Test`;
 }
 
+// One flaky test per line: <TestName> <owner> <YYYY-MM-DD expiry>. Expired or malformed lines are ignored, so the test runs and can block again.
+export function activeQuarantine(projectDir, today = new Date().toISOString().slice(0, 10)) {
+    const file = join(projectDir, '.verify-quarantine');
+    if (!existsSync(file)) return [];
+    return readFileSync(file, 'utf-8').split(/\r?\n/)
+        .map(line => line.trim().split(/\s+/))
+        .filter(([name, owner, expiry]) => name && !name.startsWith('#') && owner && /^\d{4}-\d{2}-\d{2}$/.test(expiry ?? '') && expiry >= today)
+        .map(([name]) => name);
+}
+
+// A check that skipped quarantined tests is never a pass; the gate reports it inconclusive.
+function withQuarantine(check, quarantined) {
+    return quarantined.length > 0 ? { ...check, quarantined } : check;
+}
+
 function mavenFastCheck(projectDir, changedFiles) {
     const files = changedFiles.map(f => resolve(projectDir, f));
     const modules = [...new Set(files.map(f => nearestMavenModule(projectDir, f)))].filter(Boolean);
     const tests = [...new Set(files.filter(f => /\.(java|kt)$/i.test(f)).map(relatedTestPattern))];
+    const quarantined = tests.length > 0 ? activeQuarantine(projectDir) : [];
     const moduleArgs = modules.length > 0 ? ['-pl', modules.join(',')] : [];
     const goalArgs = tests.length > 0
-        ? ['test', `-Dtest=${tests.join(',')}`, '-Dsurefire.failIfNoSpecifiedTests=false', '-DfailIfNoTests=false']
+        ? ['test', `-Dtest=${[...tests, ...quarantined.map(q => `!${q}`)].join(',')}`, '-Dsurefire.failIfNoSpecifiedTests=false', '-DfailIfNoTests=false']
         : ['test-compile'];
-    return { command: mavenTool(), args: ['-o', '-q', ...moduleArgs, ...goalArgs], cwd: projectDir };
+    return withQuarantine({ command: mavenTool(), args: ['-o', '-q', ...moduleArgs, ...goalArgs], cwd: projectDir }, quarantined);
 }
 
 function mavenTool() {
@@ -101,10 +117,12 @@ function mavenTool() {
 
 function npmFastCheck(projectDir, pkg, changedFiles) {
     const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-    // --no: never let npx download a missing runner during a stop
-    if (deps.vitest) return { command: 'npx', args: ['--no', 'vitest', 'related', '--run', ...changedFiles], cwd: projectDir };
-    if (deps.jest) return { command: 'npx', args: ['--no', 'jest', '--findRelatedTests', '--passWithNoTests', ...changedFiles], cwd: projectDir };
-    if (existsSync(join(projectDir, 'tsconfig.json'))) return { command: 'npx', args: ['--no', 'tsc', '--noEmit', '-p', '.'], cwd: projectDir };
+    const quarantined = deps.vitest || deps.jest ? activeQuarantine(projectDir) : [];
+    // --no: never let npx download a missing runner during a stop; --: npm 11 otherwise eats the runner's flags
+    if (deps.vitest) return withQuarantine({ command: 'npx', args: ['--no', '--', 'vitest', 'related', '--run', ...quarantined.map(q => `--exclude=**/${q}.*`), ...changedFiles], cwd: projectDir }, quarantined);
+    // files right after --findRelatedTests: the array flag --testPathIgnorePatterns would swallow them
+    if (deps.jest) return withQuarantine({ command: 'npx', args: ['--no', '--', 'jest', '--passWithNoTests', '--findRelatedTests', ...changedFiles, ...quarantined.map(q => `--testPathIgnorePatterns=${q}\\.`)], cwd: projectDir }, quarantined);
+    if (existsSync(join(projectDir, 'tsconfig.json'))) return { command: 'npx', args: ['--no', '--', 'tsc', '--noEmit', '-p', '.'], cwd: projectDir };
     return null;
 }
 
@@ -153,7 +171,8 @@ export function detectFullSuite(projectDir) {
 }
 
 function quoteArg(arg) {
-    return /^[\w\-./:\\=@+,*]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`;
+    // * is quoted so a POSIX shell never expands test globs against the file system
+    return /^[\w\-./:\\=@+,]+$/.test(arg) ? arg : `"${arg.replace(/"/g, '\\"')}"`;
 }
 
 function killTree(child) {
@@ -248,7 +267,8 @@ export async function gate(projectDir, sessionId, { timeoutMs = FAST_CHECK_TIMEO
     let evidence = '';
     for (const check of checks) {
         const remainingMs = deadline - Date.now();
-        const result = remainingMs > 0 ? await run(check, remainingMs) : { status: 'inconclusive', tail: 'skipped: time budget used up', ms: 0 };
+        const ran = remainingMs > 0 ? await run(check, remainingMs) : { status: 'inconclusive', tail: 'skipped: time budget used up', ms: 0 };
+        const result = ran.status === 'pass' && check.quarantined ? { ...ran, status: 'inconclusive', tail: `quarantined, not run: ${check.quarantined.join(', ')}` } : ran;
         if (result.status === 'fail') {
             recordBlock(dir, counterFile, 'check-failed');
             return { block: true, reason: `Fast check failed: ${commandLine(check)} (in ${check.cwd})\n${result.tail}\nFix it. The check re-runs automatically when you stop.` };

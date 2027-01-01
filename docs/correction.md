@@ -13,7 +13,7 @@ Script rules cost zero tokens and are followed deterministically. Whenever a
 house rule is mechanical, it belongs in a script, and the prose line gets deleted.
 
 Rules live in `templates/` and run from the toolkit against any project
-(`pr-prep` step 2), so no project changes while they are under construction.
+(`pr` skill phase 1, step 2), so no project changes while they are under construction.
 Setup installs PMD and Checkstyle into `bin/` and ESLint into
 `templates/node_modules`, and sets `AI_TOOLKIT` to the repo path.
 
