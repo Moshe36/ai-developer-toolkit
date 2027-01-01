@@ -17,7 +17,8 @@ backendApi/
         subscriptions/
           {feature}Updated.graphql
     generatedTypes/
-      types.ts   # Auto-generated — never edit manually
+      types.ts            # Auto-generated — never edit manually
+      apollo-helpers.ts   # Auto-generated — never edit manually
 ```
 
 After creating/modifying any `.graphql` file:
@@ -25,7 +26,7 @@ After creating/modifying any `.graphql` file:
 npm run graphql-typegen
 ```
 
-Generated types use `Dto` suffix (`PostDto`, `UserDto`) and produce typed hooks (`useGetPostsViewQuery`, `useUpdatePostMutation`).
+Generated types use `Dto` suffix (`PostDto`, `UserDto`). Hook names are `use` + operation name + `Query`/`Mutation`/`Subscription`: `query GetPostsView` → `useGetPostsViewQuery`, `mutation SaveMarkerGenerated` → `useSaveMarkerGeneratedMutation`.
 
 ### Operation file examples
 
@@ -64,13 +65,20 @@ subscription PostUpdated($postId: Int!) {
 ## Query Pattern
 
 ```typescript
-import { useGetPostView } from '@/services/backendAPI/graphql/generatedTypes/types.ts';
+// features/posts/hooks/useGetPostView.ts
+import { useGetPostViewQuery } from '@/backendApi/graphql/generatedTypes/types';
 
+export const useGetPostView = (postId: number) => {
+  const { data, loading, error } = useGetPostViewQuery({ variables: { id: postId } });
+  return { post: data?.post, isLoading: loading, error };
+};
+
+// features/posts/components/PostView.tsx
 export const PostView: React.FC<{ postId: number }> = ({ postId }) => {
-  const { post, isLoading, error } = useGetPostView({ id: postId });
+  const { post, isLoading, error } = useGetPostView(postId);
 
   if (isLoading) return <Spinner />;
-  if (error) return <ErrorDisplay error={error} />;
+  if (error || !post) return <ErrorDisplay error={error} />;
 
   return <h2>{post.title}</h2>;
 };
@@ -85,7 +93,7 @@ Common options: `pollInterval`, `fetchPolicy` (`cache-first` default, `network-o
 Wrap generated mutations in a custom hook:
 
 ```typescript
-import { useSaveMarkerGeneratedMutation } from '@/services/backendAPI/graphql/generatedTypes/types.ts';
+import { useSaveMarkerGeneratedMutation } from '@/backendApi/graphql/generatedTypes/types';
 
 export const useSaveMarkerMutation = () => {
   const [mutate, { loading }] = useSaveMarkerGeneratedMutation();
@@ -147,17 +155,25 @@ const [mutate] = useDeleteDistanceMeasurementMutation({
 ## Subscription Pattern
 
 ```typescript
-import { usePostUpdatedSubscription } from '@/services/backendAPI/graphql/generatedTypes/types.ts';
+// features/posts/hooks/usePostUpdated.ts
+import { usePostUpdatedSubscription } from '@/backendApi/graphql/generatedTypes/types';
 
-export const LivePost: React.FC<{ postId: number }> = ({ postId }) => {
+export const usePostUpdated = (postId: number) => {
+  const { t } = useTranslation();
   const { data, loading } = usePostUpdatedSubscription({
     variables: { postId },
-    onData: ({ data }) => Toasts.info('Post updated!'),
+    onData: () => Toasts.info(t('postUpdated')),
   });
+  return { post: data?.postUpdated, isLoading: loading };
+};
 
-  if (loading) return <Spinner />;
+// features/posts/components/LivePost.tsx
+export const LivePost: React.FC<{ postId: number }> = ({ postId }) => {
+  const { post, isLoading } = usePostUpdated(postId);
 
-  return <h2>{data?.postUpdated.title}</h2>;
+  if (isLoading) return <Spinner />;
+
+  return <h2>{post?.title}</h2>;
 };
 ```
 
@@ -165,19 +181,13 @@ export const LivePost: React.FC<{ postId: number }> = ({ postId }) => {
 
 ## Error Handling
 
-Component-level — prefer `onError` callback over reading `error` from the hook when side effects (toasts, navigation) are needed:
+Auth redirects and network errors are handled once in the global `onError` link in Apollo Client setup — don't duplicate that logic per component.
+
+In the feature hook, use the `onError` callback only for the side effect specific to that operation, with a translated message:
 
 ```typescript
-onError: (error) => {
-  error.graphQLErrors.forEach(({ message, extensions }) => {
-    if (extensions?.code === 'UNAUTHENTICATED') navigate('/login');
-    else Toasts.error(message);
-  });
-  if (error.networkError) Toasts.error('Network error');
-}
+onError: () => Toasts.error(t('markerSendError')),
 ```
-
-Global errors are handled via `onError` link in Apollo Client setup — don't duplicate that logic per-component.
 
 ---
 
@@ -185,6 +195,6 @@ Global errors are handled via `onError` link in Apollo Client setup — don't du
 
 - Always run `npm run graphql-typegen` after schema/operation changes
 - Always handle `isLoading` and `error` states before rendering data
-- Wrap generated mutation hooks in a custom hook — don't call them directly in components
+- Wrap generated query, mutation and subscription hooks in a feature custom hook — don't call them directly in components
 - Use `optimisticResponse` for delete/update operations where the result shape is known
 - Use Immer (`produce`) for all cache writes

@@ -17,7 +17,7 @@ export const MyComponent: React.FC<IMyComponentProps> = ({
 }) => {
   return (
     <div className={className}>
-      <button onClick={onAction}>{userId}</button>
+      <Button onClick={onAction}>{userId}</Button>
     </div>
   );
 };
@@ -36,8 +36,9 @@ export default MyComponent;
 ```typescript
 // 1. Imports
 import React, { useState, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
 import { useGetRadioById } from '@/features/Radio/hooks/useGetRadioById';
-import { Button } from '@/components/Button';
+import { Button } from '@/components/common/Button/Button';
 import { cn } from '@/lib/utils';
 
 // 2. Interfaces
@@ -52,10 +53,11 @@ export const RadioHeader: React.FC<IRadioHeaderProps> = ({
   onRadioUpdate,
 }) => {
   // 4. Hooks (state → queries → effects)
+  const { t } = useTranslation();
   const [isEditing, setIsEditing] = useState(false);
   const { radioData, isLoading, isError } = useGetRadioById(radioId);
 
-  // 5. Event handlers (memoized when passed as props or used in deps)
+  // 5. Event handlers (memoized when passed as props or used in deps; skip under React Compiler)
   const handleEdit = useCallback(() => setIsEditing(true), []);
 
   const handleSave = useCallback(() => {
@@ -64,15 +66,15 @@ export const RadioHeader: React.FC<IRadioHeaderProps> = ({
   }, [radioData, onRadioUpdate]);
 
   // 6. Early returns
-  if (isLoading) return <div>Loading...</div>;
-  if (isError || !radioData) return <div>Radio not found</div>;
+  if (isLoading) return <Spinner />;
+  if (isError || !radioData) return <Label>{t('radioNotFound')}</Label>;
 
   // 7. Render
   return (
     <div className="p-4">
       <h2>{radioData.name}</h2>
       <Button onClick={isEditing ? handleSave : handleEdit}>
-        {isEditing ? 'Save' : 'Edit'}
+        {isEditing ? t('save') : t('edit')}
       </Button>
     </div>
   );
@@ -101,27 +103,31 @@ export const UserCard: React.FC<IUserCardProps> = ({
   isDeleting,
   onEdit,
   onDelete,
-}) => (
-  <div className="p-4 border rounded">
-    <h3>{user.name}</h3>
-    <p>{user.email}</p>
-    <Button onClick={onEdit}>Edit</Button>
-    <Button onClick={onDelete} disabled={isDeleting}>Delete</Button>
-  </div>
-);
+}) => {
+  const { t } = useTranslation();
+  return (
+    <div className="p-4 border rounded">
+      <h3>{user.name}</h3>
+      <p>{user.email}</p>
+      <Button onClick={onEdit}>{t('edit')}</Button>
+      <Button onClick={onDelete} disabled={isDeleting}>{t('delete')}</Button>
+    </div>
+  );
+};
 
 // Container: data fetching + logic only
 export const UserCardContainer: React.FC<{ userId: number }> = ({ userId }) => {
+  const { t } = useTranslation();
   const { userData, isLoading, isError } = useGetUserById(userId);
   const { deleteUser, isDeleting } = useDeleteUser();
 
   const handleEdit = useCallback(() => { /* ... */ }, []);
   const handleDelete = useCallback(() => {
-    deleteUser({ variables: { id: userId } });
+    deleteUser(userId);
   }, [userId, deleteUser]);
 
-  if (isLoading) return <div>Loading...</div>;
-  if (isError || !userData) return <div>Error loading user.</div>;
+  if (isLoading) return <Spinner />;
+  if (isError || !userData) return <Label>{t('userLoadError')}</Label>;
 
   return (
     <UserCard
@@ -158,7 +164,7 @@ export const LoginForm: React.FC = () => {
   const { t } = useTranslation();
   const form = useForm<ILoginFormData>({
     resolver: yupResolver(LoginDialogFormHelper.schema),
-    defaultValues: { username: Constats.TEXT.EMPTY, password: Constats.TEXT.EMPTY },
+    defaultValues: { username: Constants.TEXT.EMPTY, password: Constants.TEXT.EMPTY },
     mode: 'onChange',
   });
 
@@ -200,8 +206,7 @@ export const LoginForm: React.FC = () => {
 
 | Rule | Detail |
 |------|--------|
-| `useCallback` | Always memoize handlers passed as props or used in `useEffect` deps |
-| `useMemo` | For expensive derivations (filter, sort, reduce over large arrays) |
+| `useCallback` / `useMemo` | See [performance.md](performance.md) — depends on whether the project runs React Compiler |
 | Inline handlers | Acceptable for simple, non-prop-passed callbacks |
 | `key` in lists | Always use stable unique IDs — never array index |
 | No `any` | Define explicit interfaces; use generated `*Dto` types from codegen |

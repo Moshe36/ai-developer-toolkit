@@ -98,7 +98,7 @@
             "type": "domain",
             "enforcement": "suggest",
             "priority": "high",
-            "description": "React/TypeScript best practices with Apollo Client, Redux Toolkit, Tailwind CSS",
+            "description": "Team React/TypeScript conventions: feature layout, Apollo GraphQL hooks and codegen, Redux, forms, styling, he/en i18n",
             "promptTriggers": {
                 "keywords": [
                     "component",
@@ -132,7 +132,7 @@
                     "useMutation",
                     "createSlice",
                     "useAppSelector",
-                    "from '@/components/ui",
+                    "from '@/components/common",
                     "useForm"
                 ]
             },
@@ -140,6 +140,26 @@
                 "sessionSkillUsed": true,
                 "fileMarkers": [
                     "@skip-validation"
+                ]
+            }
+        },
+        "verify-app": {
+            "type": "domain",
+            "enforcement": "suggest",
+            "priority": "high",
+            "description": "Drive the real app after a change and report pass/fail evidence before claiming done",
+            "promptTriggers": {
+                "keywords": [
+                    "verify-app",
+                    "prove it works",
+                    "smoke test",
+                    "does it work",
+                    "verify the fix"
+                ],
+                "intentPatterns": [
+                    "\\b(verify|prove|confirm|check)\\b.*\\b(works|working|fix|fixed|change|feature|flow|slice)\\b",
+                    "\\b(is it|does it|did it)\\b.*\\b(work|works|working|good|fixed)\\b",
+                    "\\bbefore\\b.*\\b(commit|pr|pull request|merge)\\b"
                 ]
             }
         },

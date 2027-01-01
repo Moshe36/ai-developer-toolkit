@@ -1,101 +1,51 @@
-# Performance Optimization
+# Performance
+
+Measure before optimizing (React DevTools Profiler). No memoization "just in case".
 
 ---
 
-## useMemo — Expensive Computations
+## First: does the project run React Compiler?
 
-```typescript
-// ❌ Runs on every render
-const filteredItems = items
-  .filter(item => item.name.includes(searchTerm))
-  .sort((a, b) => a.name.localeCompare(b.name));
+Check `package.json` / build config for `babel-plugin-react-compiler` (React 19 projects may have it).
 
-// ✅ Only recalculates when dependencies change
-const filteredItems = useMemo(() =>
-  items
-    .filter(item => item.name.toLowerCase().includes(searchTerm.toLowerCase()))
-    .sort((a, b) => a.name.localeCompare(b.name)),
-  [items, searchTerm]
-);
-```
+**With React Compiler:**
+- Don't write new `useMemo`, `useCallback` or `React.memo` — the compiler memoizes.
+- Don't remove existing ones as a drive-by; it can change effect dependencies. Remove only in a dedicated change.
+- Follow the Rules of React (pure render, no mutating props/state, hooks at top level). The compiler skips components that break them.
 
-**Use when:** filtering/sorting large arrays, expensive transformations, derived data structures.  
-**Skip when:** simple arithmetic, string concatenation, or the data is already small.
+**Without React Compiler:**
 
----
+| Tool | Use only when |
+|------|---------------|
+| `useCallback` | Function is passed as a prop to a memoized child, or used in effect deps |
+| `useMemo` | Filter / sort / transform over large arrays, or building derived structures |
+| `React.memo` | Component renders often with the same props (e.g. list items) |
 
-## useCallback — Stable Function References
-
-```typescript
-// ❌ New function reference on every render → child always re-renders
-const handleClick = (id: string) => doSomething(id);
-
-// ✅ Stable reference
-const handleClick = useCallback((id: string) => {
-  doSomething(id);
-}, []);
-```
-
-**Use when:** function is passed as a prop, used in a `useEffect` dependency array, or passed to a `React.memo` component.  
-**Skip when:** handler is inline and never leaves the component.
+Skip them for cheap work and inline handlers that never leave the component.
 
 ---
 
-## React.memo — Prevent Child Re-renders
+## Debounced search
+
+Debounce the input, then pass the debounced value to the feature hook:
 
 ```typescript
-interface IListItemProps {
-  item: IItem;
-  onAction: (id: string) => void;
-}
-
-const ListItem = React.memo<IListItemProps>(({ item, onAction }) => (
-  <div onClick={() => onAction(item.id)}>{item.name}</div>
-));
-
-export const ItemList: React.FC<{ items: IItem[] }> = ({ items }) => {
-  const handleAction = useCallback((id: string) => {
-    console.log('Action:', id);
-  }, []);
-
-  return (
-    <div>
-      {items.map(item => (
-        <ListItem key={item.id} item={item} onAction={handleAction} />
-      ))}
-    </div>
-  );
-};
-```
-
-**Use when:** component renders frequently, has expensive rendering, or is a list item.  
-**Skip when:** props change on every render anyway — memo overhead outweighs the benefit.
-
----
-
-## Debounced Search with Apollo
-
-```typescript
-export const SearchComponent: React.FC = () => {
+export const SearchPanel: React.FC = () => {
+  const { t } = useTranslation();
   const [searchTerm, setSearchTerm] = useState('');
   const [debouncedTerm] = useDebounce(searchTerm, 300);
-
-  const { data } = useQuery(SEARCH_QUERY, {
-    variables: { term: debouncedTerm },
-    skip: debouncedTerm.length === 0,
-  });
+  const { results } = useSearchPosts(debouncedTerm); // feature hook; uses `skip` when term is empty
 
   return (
-    <input
+    <Input
       value={searchTerm}
-      onChange={e => setSearchTerm(e.target.value)}
-      placeholder="Search..."
+      onChange={(e) => setSearchTerm(e.target.value)}
+      placeholder={t('search')}
     />
   );
 };
 ```
 
-**Debounce timing:**
 | Use case | Delay |
 |----------|-------|
 | Search / filter | 300–500ms |
@@ -104,36 +54,7 @@ export const SearchComponent: React.FC = () => {
 
 ---
 
-## Memory Leak Prevention
-
-Always return a cleanup function from `useEffect` for anything that outlives the render:
-
-```typescript
-// Intervals
-useEffect(() => {
-  const id = setInterval(() => tick(), 1000);
-  return () => clearInterval(id);
-}, []);
-
-// Timeouts
-useEffect(() => {
-  const id = setTimeout(() => doSomething(), 5000);
-  return () => clearTimeout(id);
-}, []);
-
-// Event listeners
-useEffect(() => {
-  const handleResize = () => recalculate();
-  window.addEventListener('resize', handleResize);
-  return () => window.removeEventListener('resize', handleResize);
-}, []);
-```
-
-> Apollo subscriptions clean up automatically when the component unmounts — no manual abort needed.
-
----
-
-## Form — Watch Specific Fields
+## Forms — watch specific fields
 
 ```typescript
 // ❌ Re-renders on every field change
@@ -145,31 +66,8 @@ const [username, email] = watch(['username', 'email']);
 
 ---
 
-## Component Re-initialization
-
-```typescript
-// ❌ New component definition each render → unmounts and remounts every time
-export const Parent: React.FC = () => {
-  const Child = () => <div>Child</div>;
-  return <Child />;
-};
-
-// ✅ Define outside the parent
-const Child: React.FC = () => <div>Child</div>;
-
-export const Parent: React.FC = () => <Child />;
-```
-
----
-
 ## Checklist
 
-| | Rule |
-|-|------|
-| ✅ | `useMemo` for filter / sort / transform on large arrays |
-| ✅ | `useCallback` for functions passed as props or used in effect deps |
-| ✅ | `React.memo` for expensive or frequently-rendered components |
-| ✅ | Debounce search queries (300–500ms) |
-| ✅ | Cleanup intervals, timeouts, and event listeners in `useEffect` |
-| ✅ | Watch specific form fields, not the whole form |
-| ✅ | Never define components inside another component body |
+- Intervals, timeouts and event listeners are cleaned up in the `useEffect` return. Apollo subscriptions clean up on unmount by themselves.
+- Never define a component inside another component's body — it remounts on every render, compiler or not.
+- Lists use stable IDs as `key`.
