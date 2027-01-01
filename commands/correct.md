@@ -18,7 +18,7 @@ Do not just apologize and move on. Convert it into a permanent guardrail.
    4. **Human review** - last resort; note it in the PR template checklist.
 4. **Propose the smallest diff** that implements that level, plus where it lives. Show it. Wait for approval before applying anything that changes shared rules, lint config, or CI.
 5. **Prove it bites.** Show the new check failing on the original mistake (or a minimal reproduction) and passing on the corrected code. A rule that never failed on the real failure is decoration.
-6. **Log it.** Append one line to `evals/corrections.log.md`: date, category, level chosen, where the guardrail lives. This log is the raw material for measurement.
+6. **Log it.** Append one line to `$env:AI_TOOLKIT\evals\corrections.log.md` (the toolkit repo, never the current project): date, project, category, level chosen, where the guardrail lives. This log is the raw material for measurement.
 
 ## Rules
 

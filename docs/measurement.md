@@ -10,7 +10,7 @@ already produces, not from a benchmark suite built in the abstract.
    `verified.log` (latest evidence only; a later pass overwrites it).
    `node <toolkit>/hooks/gate-stats.mjs <projectDir>` aggregates them.
    The tracking directory is gitignored and per machine.
-2. **Corrections log** - `evals/corrections.log.md`, one line per `/correct`:
+2. **Corrections log** - `evals/corrections.log.md` in this repo (`$env:AI_TOOLKIT`), one line per `/correct` from any project:
    date, category, guardrail level. Clusters = rules set too low.
 3. **PR outcomes** - review rounds per PR, defects found after merge.
 

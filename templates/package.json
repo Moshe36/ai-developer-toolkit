@@ -1,0 +1,11 @@
+{
+  "name": "house-lint",
+  "private": true,
+  "type": "module",
+  "description": "Toolkit-run house rules: pr-prep lints any project with this config, no project changes.",
+  "devDependencies": {
+    "eslint": "^9.39.0",
+    "eslint-plugin-react": "^7.37.0",
+    "typescript-eslint": "^8.0.0"
+  }
+}

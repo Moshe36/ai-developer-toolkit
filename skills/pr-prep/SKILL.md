@@ -13,9 +13,17 @@ and keeps review rounds for judgment, not for broken builds.
 
 1. **Diff inventory.** `git diff --stat <base>...HEAD`. Classify: frontend,
    backend, GraphQL schema/operations, docs only. Docs-only diffs skip to step 6.
-2. **Rules as code (changed files only).**
-   - Frontend: ESLint on changed files (complexity/size/boundaries), `tsc --noEmit`.
-   - Backend: Checkstyle + PMD on changed modules, ArchUnit tests.
+2. **Rules as code (changed files only).** House rules live in the toolkit
+   (`$env:AI_TOOLKIT`, set by setup) and run against the project from outside;
+   never add them to the project's own config.
+   - Frontend, from the project root: `& "$env:AI_TOOLKIT\templates\node_modules\.bin\eslint.cmd" --config "$env:AI_TOOLKIT\templates\eslint.config.mjs" <changed .ts/.tsx>`, plus the project's own `tsc --noEmit`.
+   - Backend (JDK 21+ on PATH):
+     `& "$env:AI_TOOLKIT\bin\pmd\bin\pmd.bat" check --no-progress -f text -R "$env:AI_TOOLKIT\templates\pmd-house-rules.xml" -d <changed .java>`
+     and `java -jar "$env:AI_TOOLKIT\bin\checkstyle-all.jar" -c "$env:AI_TOOLKIT\templates\checkstyle-house-rules.xml" <changed .java>`.
+     ArchUnit runs only if the project already has the tests
+     (`templates/ArchUnitHouseRules.java` is copied in when a team adopts it).
+   - House-rule findings are warnings: report them, fix those in code this
+     diff added, and leave legacy ones alone.
    - GraphQL: codegen is up to date (regenerate, diff must be empty);
      schema breaking-change check if tooling exists.
    - A check whose tooling is not installed is reported as NOT RUN with the
@@ -28,7 +36,7 @@ and keeps review rounds for judgment, not for broken builds.
    evidence from this session instead of re-running what already passed.
 5. **Corrections sweep.** Any correction made during this work that has no
    guardrail yet? Run `/correct` for it now, or list it as an open item in
-   the PR body. Check `evals/corrections.log.md` for a repeat category.
+   the PR body. Check `$env:AI_TOOLKIT\evals\corrections.log.md` for a repeat category.
 6. **Evidence package.** Fill the PR template
    (`templates/pull-request-evidence.md`), cap ~40 lines: what changed,
    baseline vs after with counts, surface driven, not-checked list, risk,
