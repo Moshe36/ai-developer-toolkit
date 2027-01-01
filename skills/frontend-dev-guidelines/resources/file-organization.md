@@ -49,7 +49,7 @@ features/
       useMyFeature.ts         # Custom hooks
     types/
       index.ts                # TypeScript types
-	MyFeature.tsx           # Main component entry point
+    MyFeature.tsx             # Main component entry point
 ```
 
 ### components/ Directory
@@ -61,24 +61,18 @@ features/
 - Component is generic (no feature-specific logic)
 - Component is a UI primitive or pattern
 
-**Examples:**
-- `components/common/` - Shadcn UI components (button, dialog, input)
-- `components/Button/` - Custom button components
-- `components/Dialog/` - Custom dialog components
-- `components/Form/` - Reusable form components
-- `components/Table/` - Reusable table components
+**Examples:** `components/common/` holds the base components used across the app — Button, Dialog, Input, Form, Table.
 
 **Structure:**
 ```
 components/
-  Button/
-    common/
-		button.tsx              # Shadcn UI components
-    Button.tsx              # Custom components
-  Dialog/
-	common/
-		dialog.tsx
-    Dialog.tsx
+  common/
+    Button/
+      button.tsx              # Shadcn primitive
+      Button.tsx              # Our base component (import this one)
+    Dialog/
+      dialog.tsx
+      Dialog.tsx
 ```
 
 ---
@@ -89,16 +83,16 @@ components/
 
 ```
 redux/
-	app/
-		store.ts                    # Redux store configuration
-		hooks.ts                    # Typed hooks (useAppDispatch, useAppSelector)
-	slices/
-		Chats/
-			ChatSlice.ts              # Chat state slice
-			ChatActions.ts              # Chat actions slice
-		Link/
-			LinkSlice.ts              # Link state slice
-			LinkActions.ts              # Link actions slice
+  app/
+    store.ts                  # Redux store configuration
+    hooks.ts                  # Typed hooks (useAppDispatch, useAppSelector)
+  slices/
+    Chats/
+      ChatSlice.ts            # Chat state slice
+      ChatActions.ts          # Chat actions
+    Link/
+      LinkSlice.ts            # Link state slice
+      LinkActions.ts          # Link actions
 ```
 
 ---
@@ -114,20 +108,18 @@ features/
       PostList.tsx            # Main container component
       PostCard.tsx            # Post card component
       PostFilters.tsx         # Filter controls
-	  /PostForm					# Component sub folder if includes other sub sub components
-		PostForm.tsx            # Create/edit form
-		components/
-			FormButtons.tsx
-			PostFormConfirmationModal.tsx
-		hooks/
-			useUpdatePost.ts	#
+      PostForm/               # Sub folder when a component has its own sub-components
+        PostForm.tsx          # Create/edit form
+        components/
+          FormButtons.tsx
+          PostFormConfirmationModal.tsx
+        hooks/
+          useUpdatePost.ts
     hooks/
       usePosts.ts             # Custom hook for posts logic
       usePostForm.ts          # Form handling hook
-
     types/
       index.ts                # Feature-specific types
-
     index.ts                  # Public exports
 ```
 
@@ -141,7 +133,7 @@ features/
 - **Hooks**: camelCase with "use" prefix - `useAuth.ts`, `usePosts.ts`
 - **Utilities**: camelCase - `formatDate.ts`, `validators.ts`
 - **Types**: camelCase - `index.ts`, `user.ts`
-- **GraphQL**: lowercase with hyphens - `queries.graphql`, `mutations.graphql`
+- **GraphQL**: one operation per file, camelCase by operation name - `getPostsView.graphql`, `updatePost.graphql`
 
 ---
 
@@ -171,9 +163,3 @@ features/
 3. **Use path aliases**: `@/` instead of `../../../`
 4. **GraphQL operations centralized**: All in `backendApi/graphql/operations/`
 5. **Generate types after changes**: Run `npm run graphql-typegen`
-7. **Components are focused**: Single responsibility
-8. **Naming is consistent**: Follow conventions
-
----
-
-**Remember**: Good file organization makes code easier to find, understand, and maintain!

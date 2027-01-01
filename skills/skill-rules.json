@@ -132,7 +132,7 @@
                     "useMutation",
                     "createSlice",
                     "useAppSelector",
-                    "from '@/components/ui",
+                    "from '@/components/common",
                     "useForm"
                 ]
             },
