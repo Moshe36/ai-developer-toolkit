@@ -297,7 +297,7 @@ A new session should read, in order:
 - Model for all exercise roles and runs: `github-copilot/claude-sonnet-5.5#medium` ("not more not less"). Opus and Laguna are not used.
 - Fair exercise: no tricks, no stakeholder-only knowledge ("I don't want to hack the participants").
 - Honest spikes: no agent may see the design, hints, checks or solutions.
-- Questions to Moshe: grill-me style (`skills/grill-me/skill.md`). One question at a time, each with a recommended answer.
+- Questions to Moshe: grill-me style (`skills/grill-me/SKILL.md`). One question at a time, each with a recommended answer.
 - Score on correctness, coverage, duplication and cost. Both domains, 5 runs per cell. Cost cap $50; $9.54 spent in Spike 6.
 - Both domains (task tracker, library) are still candidates. None chosen.
 - Report data only; no recommendation beyond the data (spec D11).
