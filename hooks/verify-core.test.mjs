@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { appendFileSync, existsSync } from 'node:fs';
-import { detectFastCheck, detectFullSuite, editedPaths, gate, hookInput, isCodeFile, runCheck, trackingDir } from './verify-core.mjs';
+import { detectFastCheck, detectFullSuite, editedPaths, fastChecks, gate, hookInput, isCodeFile, runCheck, trackingDir } from './verify-core.mjs';
 
 function project(files) {
     const dir = mkdtempSync(join(tmpdir(), 'verify-core-'));
@@ -47,6 +47,61 @@ test('isCodeFile matches code extensions case-insensitively', () => {
     assert.equal(isCodeFile('x/Foo.JAVA'), true);
     assert.equal(isCodeFile('README.md'), false);
     assert.equal(isCodeFile('run.ps1'), false);
+});
+
+test('IDE metadata is not code', () => {
+    assert.equal(isCodeFile('C:/r/.idea/misc.xml'), false);
+    assert.equal(isCodeFile('C:\\r\\.vscode\\tasks.yml'), false);
+});
+
+test('isCodeFile covers Spring config, pom and stylesheets', () => {
+    for (const file of ['application.yml', 'application.yaml', 'application.properties', 'pom.xml', 'a.css', 'a.scss']) {
+        assert.equal(isCodeFile(file), true, file);
+    }
+});
+
+test('fastChecks runs each file in the nested project that owns it', () => {
+    const dir = project({ 'backend/pom.xml': '<project/>', 'frontend/package.json': '{"devDependencies":{"vitest":"1"}}' });
+    const java = join(dir, 'backend/src/main/java/A.java');
+    const ts = join(dir, 'frontend/src/a.ts');
+    const checks = fastChecks(dir, [java, ts]).checks;
+    assert.deepEqual(checks.map(c => c.cwd), [join(dir, 'backend'), join(dir, 'frontend')]);
+    assert.ok(checks[0].args.includes('-Dtest=A*Test'));
+    assert.deepEqual(checks[1].args, ['--no', 'vitest', 'related', '--run', ts]);
+});
+
+test('fastChecks runs Maven from the reactor root, not the module', () => {
+    const dir = project({ 'pom.xml': '<project/>', 'svc/pom.xml': '<project/>' });
+    const [check] = fastChecks(dir, [join(dir, 'svc/src/main/resources/application.yml')]).checks;
+    assert.equal(check.cwd, dir);
+    assert.deepEqual(check.args, ['-o', '-q', '-pl', 'svc', 'test-compile']);
+});
+
+test('fastChecks sends frontend files under a Maven root to their package.json', () => {
+    const dir = project({ 'pom.xml': '<project/>', 'web/package.json': '{"devDependencies":{"vitest":"1"}}' });
+    assert.equal(fastChecks(dir, [join(dir, 'web/src/a.tsx')]).checks[0].cwd, join(dir, 'web'));
+});
+
+test('fastChecks reports files no project check covers', () => {
+    const dir = project({ 'web/package.json': '{"devDependencies":{"vitest":"1"}}', 'lib/package.json': '{}' });
+    const files = [join(dir, 'web/a.ts'), join(dir, 'tools/gen.py'), join(dir, 'lib/b.js')];
+    const { checks, uncovered } = fastChecks(dir, files);
+    assert.equal(checks.length, 1);
+    assert.deepEqual(uncovered, [join(dir, 'tools/gen.py'), join(dir, 'lib/b.js')]);
+});
+
+test('gate asks the agent to verify only what the passing checks did not cover', async () => {
+    const dir = project({ 'web/package.json': '{"devDependencies":{"vitest":"1"}}' });
+    const tracking = logEdit(dir, 's', 'web/a.ts', new Date(Date.now() - 60_000));
+    logEdit(dir, 's', 'tools/gen.py', new Date(Date.now() - 60_000));
+    const r = await gate(dir, 's', stub('pass'));
+    assert.equal(r.block, true);
+    assert.match(r.reason, /gen\.py/);
+    assert.doesNotMatch(r.reason, /a\.ts/);
+    writeFileSync(join(tracking, 'verified.log'), 'ran python tools/gen.py: ok');
+    const { run, calls } = stub('pass');
+    assert.equal((await gate(dir, 's', { run })).block, false);
+    assert.equal(calls.length, 0);
 });
 
 test('Maven single module runs related tests without -pl', () => {
@@ -153,6 +208,28 @@ test('gate allows stop after docs-only edits without running anything', async ()
     const { run, calls } = stub('fail');
     assert.equal((await gate(dir, 's', { run })).block, false);
     assert.equal(calls.length, 0);
+});
+
+test('gate ignores code edited outside the project', async () => {
+    const dir = vitestProject();
+    const tracking = trackingDir(dir, 's');
+    mkdirSync(tracking, { recursive: true });
+    appendFileSync(join(tracking, 'edited-files.log'), `${new Date().toISOString()}\tEdit\t${join(tmpdir(), 'scratch.mjs')}\n`);
+    const { run, calls } = stub('fail');
+    assert.equal((await gate(dir, 's', { run })).block, false);
+    assert.equal(calls.length, 0);
+});
+
+test('gate runs one check per nested project and blocks on any failure', async () => {
+    const dir = project({ 'backend/pom.xml': '<project/>', 'frontend/package.json': '{"devDependencies":{"vitest":"1"}}' });
+    logEdit(dir, 's', 'backend/src/main/java/A.java');
+    logEdit(dir, 's', 'frontend/src/a.ts');
+    const calls = [];
+    const run = async check => { calls.push(check); return check.command === 'npx' ? { status: 'fail', tail: 'vitest-broke', ms: 1 } : { status: 'pass', tail: '', ms: 1 }; };
+    const r = await gate(dir, 's', { run });
+    assert.equal(calls.length, 2);
+    assert.equal(r.block, true);
+    assert.match(r.reason, /vitest-broke/);
 });
 
 test('gate blocks with the failure tail and lets go after two blocks', async () => {

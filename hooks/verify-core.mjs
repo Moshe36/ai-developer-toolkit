@@ -2,13 +2,17 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, 
 import { spawn, spawnSync } from 'node:child_process';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
-const CODE_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.java', '.kt', '.py', '.cs', '.go', '.rs', '.graphql', '.graphqls', '.sql']);
+const CODE_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.java', '.kt', '.py', '.cs', '.go', '.rs', '.graphql', '.graphqls', '.sql',
+    '.yml', '.yaml', '.properties', '.xml', '.css', '.scss']);
+// Files Maven builds; anything else goes to the nearest package.json first.
+const MAVEN_EXT = new Set(['.java', '.kt', '.xml', '.yml', '.yaml', '.properties', '.sql', '.graphqls']);
+const IDE_METADATA = /[\\/]\.(idea|vscode)[\\/]/;
 const PATCH_FILE_HEADER = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm;
 // Read/search tools also carry path fields; they must not count as edits.
 const READ_ONLY_TOOL = /read|search|grep|glob|list|view|fetch|find/i;
 
 export function isCodeFile(path) {
-    return CODE_EXT.has(extname(path).toLowerCase());
+    return CODE_EXT.has(extname(path).toLowerCase()) && !IDE_METADATA.test(path);
 }
 
 function pathKey(path) {
@@ -110,6 +114,39 @@ export function detectFastCheck(projectDir, changedFiles) {
     return pkg ? npmFastCheck(projectDir, pkg, changedFiles) : null;
 }
 
+function isInside(projectDir, file) {
+    return pathKey(file).startsWith(pathKey(projectDir) + sep);
+}
+
+// Maven runs from the outermost pom (the reactor); npm from the nearest package.json.
+function owningProject(projectDir, file) {
+    let outermostPom = null;
+    let nearestPackage = null;
+    for (let dir = dirname(resolve(projectDir, file)); isInside(projectDir, dir) || pathKey(dir) === pathKey(projectDir); dir = dirname(dir)) {
+        if (existsSync(join(dir, 'pom.xml'))) outermostPom = dir;
+        if (!nearestPackage && existsSync(join(dir, 'package.json'))) nearestPackage = dir;
+        if (pathKey(dir) === pathKey(projectDir)) break;
+    }
+    return MAVEN_EXT.has(extname(file).toLowerCase()) && outermostPom ? outermostPom : nearestPackage ?? outermostPom;
+}
+
+export function fastChecks(projectDir, changedFiles) {
+    const filesByProject = new Map();
+    const uncovered = [];
+    for (const file of changedFiles) {
+        const owner = owningProject(projectDir, file);
+        if (owner) filesByProject.set(owner, [...(filesByProject.get(owner) ?? []), file]);
+        else uncovered.push(file);
+    }
+    const checks = [];
+    for (const [owner, files] of filesByProject) {
+        const check = detectFastCheck(owner, files);
+        if (check) checks.push(check);
+        else uncovered.push(...files);
+    }
+    return { checks, uncovered };
+}
+
 export function detectFullSuite(projectDir) {
     if (existsSync(join(projectDir, 'pom.xml'))) return { command: mavenTool(), args: ['-q', 'test'], cwd: projectDir };
     return readPackageJson(projectDir)?.scripts?.test ? { command: 'npm', args: ['test'], cwd: projectDir } : null;
@@ -153,11 +190,11 @@ export function runCheck(check, timeoutMs) {
 const FAST_CHECK_TIMEOUT_MS = 90_000;
 const MAX_BLOCKS = 2;
 
-function codeFilesEditedSince(editedLog, sinceMs) {
+function codeFilesEditedSince(projectDir, editedLog, sinceMs) {
     if (!existsSync(editedLog)) return [];
     const files = readFileSync(editedLog, 'utf-8').split(/\r?\n/)
         .map(line => line.split('\t'))
-        .filter(([timestamp, , path]) => path && isCodeFile(path) && Date.parse(timestamp) > sinceMs)
+        .filter(([timestamp, , path]) => path && isCodeFile(path) && isInside(projectDir, path) && Date.parse(timestamp) > sinceMs)
         .map(([, , path]) => path);
     return [...new Set(files)];
 }
@@ -191,29 +228,34 @@ export async function gate(projectDir, sessionId, { timeoutMs = FAST_CHECK_TIMEO
     const verifiedLog = join(dir, 'verified.log');
     const counterFile = join(dir, 'verify-gate-blocks.log');
 
-    const files = codeFilesEditedSince(join(dir, 'edited-files.log'), lastPassMs(verifiedLog));
+    const files = codeFilesEditedSince(projectDir, join(dir, 'edited-files.log'), lastPassMs(verifiedLog));
     if (files.length === 0) {
         rmSync(counterFile, { force: true });
         return { block: false };
     }
     if (countBlocks(counterFile) >= MAX_BLOCKS) return { block: false, note: 'gate limit reached' };
 
-    const check = detectFastCheck(projectDir, files);
-    if (!check) {
-        appendFileSync(counterFile, `${new Date().toISOString()}\n`);
-        return { block: true, reason: agentMustVerify(files, verifiedLog) };
-    }
-
+    const { checks, uncovered } = fastChecks(projectDir, files);
     const started = new Date();
-    const result = await run(check, timeoutMs);
-    if (result.status === 'fail') {
-        appendFileSync(counterFile, `${new Date().toISOString()}\n`);
-        return { block: true, reason: `Fast check failed: ${commandLine(check)}\n${result.tail}\nFix it. The check re-runs automatically when you stop.` };
+    const deadline = started.getTime() + timeoutMs;
+    let evidence = '';
+    for (const check of checks) {
+        const remainingMs = deadline - Date.now();
+        const result = remainingMs > 0 ? await run(check, remainingMs) : { status: 'inconclusive', tail: 'skipped: time budget used up', ms: 0 };
+        if (result.status === 'fail') {
+            appendFileSync(counterFile, `${new Date().toISOString()}\n`);
+            return { block: true, reason: `Fast check failed: ${commandLine(check)} (in ${check.cwd})\n${result.tail}\nFix it. The check re-runs automatically when you stop.` };
+        }
+        evidence += `${new Date().toISOString()}\t${result.status}\t${commandLine(check)}\t${result.ms}ms\n${result.status === 'pass' ? '' : `${result.tail}\n`}`;
     }
-    const evidence = `${new Date().toISOString()}\t${result.status}\t${commandLine(check)}\t${result.ms}ms\n`;
-    writeFileSync(verifiedLog, result.status === 'pass' ? evidence : `${evidence}${result.tail}\n`);
-    // the pass covers only edits made before the check started
+    // the agent's own evidence in verified.log then covers the checked files too; they just passed
+    if (uncovered.length > 0) {
+        appendFileSync(counterFile, `${new Date().toISOString()}\n`);
+        return { block: true, reason: agentMustVerify(uncovered, verifiedLog) };
+    }
+    writeFileSync(verifiedLog, evidence);
+    // the pass covers only edits made before the checks started
     utimesSync(verifiedLog, started, started);
     rmSync(counterFile, { force: true });
-    return { block: false, note: `fast check ${result.status}` };
+    return { block: false, note: 'fast checks done' };
 }
