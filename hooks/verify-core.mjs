@@ -13,7 +13,7 @@ export function isCodeFile(path) {
 export function editedPaths(toolName, toolInput, projectDir) {
     const input = toolInput ?? {};
     const raw = [input.file_path, input.filePath, input.path, ...(input.files ?? []).map(f => f?.path)];
-    for (const text of [input.command, input.patch, input.input]) {
+    for (const text of [input.command, input.patch, input.patchText, input.input]) {
         if (typeof text === 'string') raw.push(...[...text.matchAll(PATCH_FILE_HEADER)].map(m => m[1].trim()));
     }
     const paths = raw.filter(p => typeof p === 'string' && p).map(p => resolve(projectDir, p));
@@ -166,7 +166,10 @@ export async function gate(projectDir, sessionId, { timeoutMs = FAST_CHECK_TIMEO
     const counterFile = join(dir, 'verify-gate-blocks.log');
 
     const files = codeFilesEditedSince(join(dir, 'edited-files.log'), lastPassMs(verifiedLog));
-    if (files.length === 0) return { block: false };
+    if (files.length === 0) {
+        rmSync(counterFile, { force: true });
+        return { block: false };
+    }
     if (countBlocks(counterFile) >= MAX_BLOCKS) return { block: false, note: 'gate limit reached' };
 
     const check = detectFastCheck(projectDir, files);
