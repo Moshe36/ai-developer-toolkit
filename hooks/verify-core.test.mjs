@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { appendFileSync, existsSync } from 'node:fs';
-import { detectFastCheck, detectFullSuite, editedPaths, gate, isCodeFile, runCheck, trackingDir } from './verify-core.mjs';
+import { detectFastCheck, detectFullSuite, editedPaths, gate, hookInput, isCodeFile, runCheck, trackingDir } from './verify-core.mjs';
 
 function project(files) {
     const dir = mkdtempSync(join(tmpdir(), 'verify-core-'));
@@ -229,4 +229,14 @@ test('gate resets the block counter once the agent wrote its own evidence', asyn
     writeFileSync(join(tracking, 'verified.log'), 'ran python app.py: ok');
     assert.equal((await gate(dir, 's')).block, false);
     assert.ok(!existsSync(join(tracking, 'verify-gate-blocks.log')));
+});
+
+test('hookInput reads snake_case payloads from Claude, Codex and VS Code', () => {
+    assert.deepEqual(hookInput({ session_id: 's', cwd: 'C:/r', tool_name: 'Edit', tool_input: { file_path: 'a' } }),
+        { sessionId: 's', projectDir: 'C:/r', toolName: 'Edit', toolInput: { file_path: 'a' } });
+});
+
+test('hookInput reads Copilot CLI camelCase payloads with JSON toolArgs', () => {
+    assert.deepEqual(hookInput({ sessionId: 's', cwd: 'C:/r', toolName: 'edit', toolArgs: '{"path":"a"}' }),
+        { sessionId: 's', projectDir: 'C:/r', toolName: 'edit', toolInput: { path: 'a' } });
 });

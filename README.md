@@ -90,8 +90,8 @@ mcp/            MCP server config references (machine-local, not committed)
 
 | What | Where | Extra step |
 |---|---|---|
-| New skill | `skills/<name>/skill.md` | Add trigger rules to `skills/skill-rules.json` |
+| New skill | `skills/<name>/SKILL.md` | None (harnesses read the skill description) |
 | New agent | `agents/<name>.md` | None |
 | New slash command | `commands/<name>.md` | None |
-| New hook | `hooks/<name>.mjs` | Register in Claude Code settings |
+| New hook | `hooks/<name>.mjs` | Wire it in `scripts/setup.ps1` |
 | Instruction change | `instructions/SHARED.md` | Propagates to all tools automatically |

@@ -11,7 +11,7 @@ This file contains only what is specific to Claude Code.
 
 Skills provide specialized workflows for specific tasks. When a task matches a skill's description, invoke it with the `Skill` tool before acting. The `using-superpowers` skill governs when and how to load other skills.
 
-Skills are located in `skills/` and governed by `skills/skill-rules.json`.
+Skills are located in `skills/`.
 
 ## Code Navigation — Tool Priority
 

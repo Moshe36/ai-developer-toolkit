@@ -1,45 +1,66 @@
-# Verify gate — hard stop-hook
+# Verify gate
 
-`verify-app` as a skill depends on the agent remembering. This hook makes it a gate:
-when a session edited code files and no verification evidence exists after the last
-edit, stopping is blocked and the agent is sent to verify.
+An agent that edited code cannot finish its turn until a fast check of that code passes.
+The check is run by a script, not by the model: a passing check costs 0 model calls.
+The full test suite runs only on `git push`.
+
+Works in Claude Code, Codex, VS Code / Copilot and OpenCode. All of them share
+`hooks/verify-core.mjs`.
 
 ## How it decides
 
-- Reads `.claude-dev/tracking/<session>/edited-files.log` (written by `post-tool-use-tracker`).
-- Docs-only edits (`.md` etc.) pass. Code extensions (`.ts/.tsx/.java/.graphql/...`) gate.
-- Evidence = `.claude-dev/tracking/<session>/verified.log` newer than the last edit,
-  containing what ran and its result — or `BLOCKED: <exact blocker>` + manual steps.
-- Max 2 blocks per session, then it lets go. A broken hook never traps the session.
-- Escape hatch: `VERIFY_GATE=off`.
+1. After each tool call, the tracker logs edited files to
+   `.claude-dev/tracking/<session>/edited-files.log`.
+2. When the agent tries to stop, the gate takes the code files edited since the last pass.
+   None (docs only, nothing edited) → stop allowed, nothing runs.
+3. It auto-detects a fast check and runs it (90 s budget):
 
-## Wiring (Claude Code settings.json)
+   | Project | Fast check |
+   |---|---|
+   | Maven (`pom.xml`) | `mvn -o -q [-pl <changed modules>] test -Dtest=<Foo*Test per changed Foo.java>`; `test-compile` if no Java changed; `mvnd` if installed |
+   | npm + vitest | `npx vitest related --run <files>` |
+   | npm + jest | `npx jest --findRelatedTests --passWithNoTests <files>` |
+   | npm + tsconfig | `npx tsc --noEmit -p .` |
+   | anything else | no script check: the agent is asked to verify and write `verified.log` |
 
-```json
-{
-  "hooks": {
-    "Stop": [
-      { "hooks": [ { "type": "command", "command": "node ~/.claude/hooks/verify-gate.mjs" } ] }
-    ]
-  }
-}
-```
+4. Result:
+   - **pass** → the script writes `verified.log`, stop allowed.
+   - **fail** → stop blocked; the agent gets only the last 30 lines of output. The check re-runs on the next stop.
+   - **inconclusive** (timeout, tool missing, offline Maven dependency) → stop allowed, recorded in `verified.log`.
+5. Max 2 blocks in a row, then the gate lets go. The counter resets on every pass.
 
-Windows: point the command at `verify-gate.ps1` instead.
+Escape hatch: `VERIFY_GATE=off` (also skips pre-push).
+
+## Full suite on push
+
+`scripts\install-pre-push.ps1 [-Repo <path>]` installs `.git/hooks/pre-push` in one repo. It runs
+`mvn -q test` or `npm test`. It refuses to overwrite a foreign pre-push hook or a
+`core.hooksPath` (husky) setup and prints the line to add instead. Skip once with `git push --no-verify`.
+
+## Wiring
+
+`setup.bat` does all of it:
+
+- Claude Code: `~/.claude/settings.json` → `PostToolUse` tracker + `Stop` gate `--format claude`
+- Codex: `~/.codex/hooks.json` → same, `--format codex`
+- VS Code / Copilot: `~/.copilot/hooks/verify-gate.json` → same, `--format vscode`
+- OpenCode: `~/.config/opencode/plugins/verify-gate` → `opencode/verify-gate` (uses the
+  experimental `experimental.idle` session hook)
+- `.claude-dev/tracking/` is added to the global git ignore (`~/.config/git/ignore`).
+
+Hooks run as `node "<repo>/hooks/<script>.mjs"`; no PowerShell wrappers (blocked by the default
+execution policy).
 
 ## Known limits
 
-- The gate checks evidence exists and is fresh, not that it is honest. That is what
-  the verify-app agent (independent, evidence-only output) is for.
-- Other tools (Copilot/OpenCode/Codex) have no equivalent Stop hook; there the
-  SHARED.md rule and PR evidence package carry the same requirement.
+- Files changed through shell commands (`sed`, scripts) are not tracked.
+- The fast check covers build and related tests, not driving the real app. Use the verify-app
+  skill for that.
+- When the agent verifies by hand (no auto check), the gate checks that `verified.log` is fresh, not
+  that it is honest.
+- VS Code reads `~/.claude/settings.json` too if `chat.useClaudeHooks` is on; the gate would then
+  run twice. It is off by default.
 
-## Cost
+## Tests
 
-The hook itself is a local script: zero tokens. It only spends when it blocks,
-and then the spend is the verification run itself, not paperwork: one small
-evidence file (<= 30 lines), no extra reads beyond the tracker log it already
-keeps. If the agent already verified during the task, writing the evidence is
-nearly free. The real cost appears only where verification was being skipped -
-which is exactly the spend the gate exists to force, and it is bounded by
-max 2 blocks, docs-only pass, and changed-slice-only scope.
+`node --test hooks/`
