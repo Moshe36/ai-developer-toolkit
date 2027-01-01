@@ -15,8 +15,10 @@ if ($hooksPath) {
     exit 1
 }
 
-$gitDir = git -C $Repo rev-parse --absolute-git-dir
-$hookFile = Join-Path $gitDir "hooks\pre-push"
+$hooksDir = git -C $Repo rev-parse --git-path hooks
+# --git-path is relative to the repo; in a worktree it points at the shared hooks dir
+if (-not [IO.Path]::IsPathRooted($hooksDir)) { $hooksDir = Join-Path $Repo $hooksDir }
+$hookFile = Join-Path $hooksDir "pre-push"
 if ((Test-Path $hookFile) -and -not (Select-String -Path $hookFile -Pattern "pre-push.mjs" -Quiet)) {
     Write-Host "SKIP: $hookFile already exists and is not ours. Add this line to it instead:"
     Write-Host "  node `"$hookScript`""

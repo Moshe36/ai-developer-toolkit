@@ -72,19 +72,19 @@ test('Maven change with no Java source only compiles tests', () => {
 test('npm with vitest runs related tests', () => {
     const dir = project({ 'package.json': '{"devDependencies":{"vitest":"1"}}' });
     const file = join(dir, 'src/a.ts');
-    assert.deepEqual(detectFastCheck(dir, [file]), { command: 'npx', args: ['vitest', 'related', '--run', file], cwd: dir });
+    assert.deepEqual(detectFastCheck(dir, [file]), { command: 'npx', args: ['--no', 'vitest', 'related', '--run', file], cwd: dir });
 });
 
 test('npm with jest finds related tests', () => {
     const dir = project({ 'package.json': '{"dependencies":{"jest":"29"}}' });
     const file = join(dir, 'a.js');
-    assert.deepEqual(detectFastCheck(dir, [file]).args, ['jest', '--findRelatedTests', '--passWithNoTests', file]);
+    assert.deepEqual(detectFastCheck(dir, [file]).args, ['--no', 'jest', '--findRelatedTests', '--passWithNoTests', file]);
 });
 
 test('npm without a test runner type-checks only when tsconfig exists', () => {
     assert.equal(detectFastCheck(project({ 'package.json': '{}' }), ['x.ts']), null);
     const dir = project({ 'package.json': '{}', 'tsconfig.json': '{}' });
-    assert.deepEqual(detectFastCheck(dir, ['x.ts']).args, ['tsc', '--noEmit', '-p', '.']);
+    assert.deepEqual(detectFastCheck(dir, ['x.ts']).args, ['--no', 'tsc', '--noEmit', '-p', '.']);
 });
 
 test('unknown project has no fast check or full suite', () => {
@@ -239,4 +239,40 @@ test('hookInput reads snake_case payloads from Claude, Codex and VS Code', () =>
 test('hookInput reads Copilot CLI camelCase payloads with JSON toolArgs', () => {
     assert.deepEqual(hookInput({ sessionId: 's', cwd: 'C:/r', toolName: 'edit', toolArgs: '{"path":"a"}' }),
         { sessionId: 's', projectDir: 'C:/r', toolName: 'edit', toolInput: { path: 'a' } });
+});
+
+test('editedPaths ignores read-only tools even when they carry a path', () => {
+    assert.deepEqual(editedPaths('Read', { file_path: 'C:/r/A.java' }, root), []);
+    assert.deepEqual(editedPaths('read', { filePath: 'A.java' }, root), []);
+    assert.deepEqual(editedPaths('Grep', { path: 'src' }, root), []);
+    assert.deepEqual(editedPaths('read_file', { filePath: 'A.java' }, root), []);
+    assert.deepEqual(editedPaths('grep_search', { path: 'src' }, root), []);
+});
+
+test('Maven module detection does not depend on path spelling', () => {
+    const dir = project({ 'pom.xml': '<project/>', 'svc/pom.xml': '<project/>' });
+    const forward = dir.split('\\').join('/');
+    assert.ok(detectFastCheck(forward, [join(dir, 'svc/src/main/java/A.java')]).args.includes('svc'));
+    const lowerDrive = join(dir, 'svc/src/main/java/A.java').replace(/^[A-Z]:/, d => d.toLowerCase());
+    assert.ok(detectFastCheck(dir, [lowerDrive]).args.includes('svc'));
+});
+
+test('gate re-checks files edited while the previous check was running', async () => {
+    const dir = vitestProject();
+    logEdit(dir, 's', 'src/A.ts', new Date(Date.now() - 60_000));
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+    await gate(dir, 's', { run: async () => { await sleep(30); logEdit(dir, 's', 'src/B.ts'); await sleep(30); return { status: 'pass', tail: '', ms: 60 }; } });
+    const { run, calls } = stub('pass');
+    await gate(dir, 's', { run });
+    assert.ok(calls[0]?.args.includes(join(dir, 'src/B.ts')));
+});
+
+test('npm checks never install missing packages', () => {
+    const dir = project({ 'package.json': '{"devDependencies":{"vitest":"1"}}' });
+    assert.equal(detectFastCheck(dir, ['a.ts']).args[0], '--no');
+});
+
+test('runCheck treats an npx refusal to install as inconclusive', async () => {
+    const r = await runCheck(nodeCheck('console.error("npm error npx canceled due to missing packages");process.exit(1)'), 10_000);
+    assert.equal(r.status, 'inconclusive');
 });

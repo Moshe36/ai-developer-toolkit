@@ -1,23 +1,35 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 
 const CODE_EXT = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.java', '.kt', '.py', '.cs', '.go', '.rs', '.graphql', '.graphqls', '.sql']);
 const PATCH_FILE_HEADER = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm;
+// Read/search tools also carry path fields; they must not count as edits.
+const READ_ONLY_TOOL = /read|search|grep|glob|list|view|fetch|find/i;
 
 export function isCodeFile(path) {
     return CODE_EXT.has(extname(path).toLowerCase());
 }
 
+function pathKey(path) {
+    const full = resolve(path);
+    return process.platform === 'win32' ? full.toLowerCase() : full;
+}
+
 // Each harness names its edit-tool fields differently; a path field means it edited a file.
 export function editedPaths(toolName, toolInput, projectDir) {
+    if (READ_ONLY_TOOL.test(toolName ?? '')) return [];
     const input = toolInput ?? {};
     const raw = [input.file_path, input.filePath, input.path, ...(input.files ?? []).map(f => f?.path)];
     for (const text of [input.command, input.patch, input.patchText, input.input]) {
         if (typeof text === 'string') raw.push(...[...text.matchAll(PATCH_FILE_HEADER)].map(m => m[1].trim()));
     }
-    const paths = raw.filter(p => typeof p === 'string' && p).map(p => resolve(projectDir, p));
-    return [...new Set(paths)];
+    const byKey = new Map();
+    for (const p of raw.filter(p => typeof p === 'string' && p)) {
+        const full = resolve(projectDir, p);
+        if (!byKey.has(pathKey(full))) byKey.set(pathKey(full), full);
+    }
+    return [...byKey.values()];
 }
 
 export function trackingDir(projectDir, sessionId) {
@@ -43,7 +55,7 @@ export function appendEdits(dir, toolName, paths) {
 }
 
 const TAIL_LINES = 30;
-const INCONCLUSIVE_OUTPUT = /Could not resolve dependencies|offline mode|is not recognized as an internal|command not found/i;
+const INCONCLUSIVE_OUTPUT = /Could not resolve dependencies|offline mode|is not recognized as an internal|command not found|npx canceled/i;
 const isWindows = process.platform === 'win32';
 
 function isOnPath(tool) {
@@ -56,8 +68,9 @@ function readPackageJson(projectDir) {
 }
 
 function nearestMavenModule(projectDir, file) {
-    for (let dir = dirname(file); dir.startsWith(projectDir) && dir !== projectDir; dir = dirname(dir)) {
-        if (existsSync(join(dir, 'pom.xml'))) return relative(projectDir, dir).split(sep).join('/');
+    const root = pathKey(projectDir);
+    for (let dir = dirname(resolve(file)); pathKey(dir).startsWith(root) && pathKey(dir) !== root; dir = dirname(dir)) {
+        if (existsSync(join(dir, 'pom.xml'))) return relative(resolve(projectDir), dir).split(sep).join('/');
     }
     return '';
 }
@@ -84,9 +97,10 @@ function mavenTool() {
 
 function npmFastCheck(projectDir, pkg, changedFiles) {
     const deps = { ...pkg.dependencies, ...pkg.devDependencies };
-    if (deps.vitest) return { command: 'npx', args: ['vitest', 'related', '--run', ...changedFiles], cwd: projectDir };
-    if (deps.jest) return { command: 'npx', args: ['jest', '--findRelatedTests', '--passWithNoTests', ...changedFiles], cwd: projectDir };
-    if (existsSync(join(projectDir, 'tsconfig.json'))) return { command: 'npx', args: ['tsc', '--noEmit', '-p', '.'], cwd: projectDir };
+    // --no: never let npx download a missing runner during a stop
+    if (deps.vitest) return { command: 'npx', args: ['--no', 'vitest', 'related', '--run', ...changedFiles], cwd: projectDir };
+    if (deps.jest) return { command: 'npx', args: ['--no', 'jest', '--findRelatedTests', '--passWithNoTests', ...changedFiles], cwd: projectDir };
+    if (existsSync(join(projectDir, 'tsconfig.json'))) return { command: 'npx', args: ['--no', 'tsc', '--noEmit', '-p', '.'], cwd: projectDir };
     return null;
 }
 
@@ -189,6 +203,7 @@ export async function gate(projectDir, sessionId, { timeoutMs = FAST_CHECK_TIMEO
         return { block: true, reason: agentMustVerify(files, verifiedLog) };
     }
 
+    const started = new Date();
     const result = await run(check, timeoutMs);
     if (result.status === 'fail') {
         appendFileSync(counterFile, `${new Date().toISOString()}\n`);
@@ -196,6 +211,8 @@ export async function gate(projectDir, sessionId, { timeoutMs = FAST_CHECK_TIMEO
     }
     const evidence = `${new Date().toISOString()}\t${result.status}\t${commandLine(check)}\t${result.ms}ms\n`;
     writeFileSync(verifiedLog, result.status === 'pass' ? evidence : `${evidence}${result.tail}\n`);
+    // the pass covers only edits made before the check started
+    utimesSync(verifiedLog, started, started);
     rmSync(counterFile, { force: true });
     return { block: false, note: `fast check ${result.status}` };
 }

@@ -234,7 +234,9 @@ function New-HookCommand($script, $timeout, $arguments = "") {
 }
 
 function Test-OurHookGroup($group) {
-    @($group.hooks) | Where-Object { $_.command -match $ourHookPattern }
+    # strict mode: ponytail hooks have commandWindows but no command, and a group may lack hooks
+    if (-not $group.PSObject.Properties['hooks']) { return $false }
+    @($group.hooks) | Where-Object { $_.PSObject.Properties['command'] -and $_.command -match $ourHookPattern }
 }
 
 # Claude Code and Codex share the nested format: hooks.<Event> = [ { hooks: [ {type, command, timeout} ] } ]
