@@ -17,9 +17,10 @@ Templates in `templates/`:
 - `eslint.house-rules.mjs` - flat-config fragment: complexity, function/file
   size, nesting depth, parameter count, no-restricted-imports patterns for
   feature boundaries. Start as `warn`, ratchet to `error` per directory.
-- `ArchUnitHouseRules.java` - architecture tests: layer dependencies,
-  package-by-feature isolation, naming conventions, no field injection,
-  controllers must not access repositories directly.
+- `ArchUnitHouseRules.java` - architecture tests: features meet only through
+  services, infrastructure never imports features, controllers never reach
+  repositories/clients/stores, `E*` enums, no field injection. Legacy-heavy
+  rules are wrapped in `freeze()` (baseline, fail only on new violations).
 
 Adoption is a ratchet, never a big bang: enable on changed files first
 (lint-staged / gate fast check), fix or baseline existing violations, then
