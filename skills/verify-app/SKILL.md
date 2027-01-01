@@ -5,7 +5,7 @@ description: Use after implementing any behavior change, before claiming done, c
 
 # Verify App
 
-Code that compiles is not code that works. This skill closes the loop: change → run → observe → fix → repeat, with evidence a reviewer can check without trusting you.
+Close the loop: change → run → observe → fix → repeat, with evidence a reviewer can check without trusting you.
 
 ## The rule
 
@@ -16,10 +16,10 @@ Never report "done", "works", or "fixed" without evidence produced in this sessi
 1. **Baseline first.** Before changing anything, run the existing relevant tests and record the result (command + pass/fail counts). A failure after your change means nothing without a baseline before it.
 2. **Red before green.** For a bug fix or new behavior, first produce the failing evidence: a failing test, a reproducing request, or a screenshot of the broken state. If it doesn't fail before, your check doesn't test the change.
 3. **Drive the real thing.** After implementing, exercise the actual surface a user touches:
-   - Web UI: open the real app in a browser, click through the changed flow, screenshot the result. Check loading, error, empty, and success states — not only the happy path.
-   - API/backend: call the real endpoint (curl/HTTP client) against a running service; check status, body, and the denied/invalid paths, not only 200.
+   - Web UI: with a browser-automation tool, click through the changed flow and screenshot the result. Check loading, error, empty, and success states — not only the happy path. WebGL/map views may not render headless — report that, don't claim it.
+   - API/backend: call the running service. REST: check status and body. GraphQL: HTTP 200 can still carry an `errors` array — check it; subscriptions need a WebSocket client, not curl. Check denied and invalid paths too; a denied path needs a lower-permission user — without one it is blocked, not skipped.
    - CLI/scripts: run the command with real inputs, including one invalid input; check exit code and output.
-   - Async/device flows: an ACK is not completion — wait for the fresh observation that confirms the end state.
+   - Async/device flows: an ACK is not completion — wait for the fresh observation that confirms the end state. No device or simulator available → blocked.
 4. **Regression sweep.** Re-run the baseline suite. New failures are yours until proven otherwise; unrelated failures get reported, not silently absorbed.
 5. **Evidence package.** Report in this shape:
    - Baseline: command, result before.
