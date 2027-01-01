@@ -1,0 +1,43 @@
+# Correction layer
+
+Every correction the human makes is a defect in the harness, not just in the
+output. The `/correct` command converts it into a guardrail at the highest
+enforceable level:
+
+architecture > automated check (lint / ArchUnit / test / gate) > skill text > human review
+
+## Rules as code
+
+Prose rules cost tokens on every load and are followed probabilistically.
+Script rules cost zero tokens and are followed deterministically. Whenever a
+house rule is mechanical, it belongs in a script, and the prose line gets deleted.
+
+Templates in `templates/`:
+
+- `eslint.house-rules.mjs` - flat-config fragment: complexity, function/file
+  size, nesting depth, parameter count, no-restricted-imports patterns for
+  feature boundaries. Start as `warn`, ratchet to `error` per directory.
+- `ArchUnitHouseRules.java` - architecture tests: layer dependencies,
+  package-by-feature isolation, naming conventions, no field injection,
+  controllers must not access repositories directly.
+
+Adoption is a ratchet, never a big bang: enable on changed files first
+(lint-staged / gate fast check), fix or baseline existing violations, then
+widen. A rule that floods the team with legacy warnings gets disabled and
+takes the good rules down with it.
+
+## Complexity budget (starting point, tune from data)
+
+| Metric | Warn | Error | Rationale |
+|---|---|---|---|
+| Cyclomatic complexity / function | 10 | 15 | above this, agents and humans both misread control flow |
+| Cognitive complexity / function | 15 | 25 | nesting is what actually breaks comprehension |
+| Lines / function | 60 | 100 | vertical slices stay reviewable |
+| Lines / file | 400 | 600 | feature files, not god files |
+| Nesting depth | 3 | 4 | early returns over pyramids |
+| Parameters | 4 | 6 | beyond this, introduce a parameter object/record |
+
+These numbers are a starting budget, not truth. The measurement layer
+(`docs/measurement.md`) exists to tune them from real correction data:
+if corrections cluster below a threshold, lower it; if a rule only fires on
+code nobody touches, it is noise.
