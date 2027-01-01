@@ -5,7 +5,7 @@
 ## מה כבר יש בריפו (ולא צריך לבנות מחדש)
 - מקור אמת אחד עם symlinks ל־Claude Code / OpenCode / Codex / Copilot.
 - `instructions/SHARED.md` + התאמות לכל כלי.
-- Skills: backend/frontend guidelines עם resources ו־evals/maintenance, וגם grill-me, grill-with-docs, caveman, teach, skill-developer, backend-pr-review, error-tracking, mapping-project-overview, master-hld-generator, excalidraw-sequence-diagram, writing-clearly-and-concisely.
+- Skills: backend/frontend guidelines עם resources ו־evals/maintenance, וגם grill-me, grill-with-docs, caveman, mapping-project-overview, master-hld-generator, excalidraw-sequence-diagram, writing-clearly-and-concisely.
 - `workshop/` — הדרכה שמשה מנסה להרים למחלקה שלו, לא מערכת eval אישית. נכון ל־2027-01-01 אין לו eval אמיתי למסגרת; בניית המסגרת/שיפורה קודמת לסדנה ולהערכה.
 - Agents: plan-reviewer, code-architecture-reviewer, refactor-planner, error resolvers.
 - Hooks: post-tool-use-tracker, verify-gate (+ OpenCode plugin), pre-push.

@@ -21,7 +21,7 @@ Reward a coherent end-to-end slice, correct resource selection, and a truthful s
 
 ## Activation
 
-The hook reads `promptTriggers` from `skills/skill-rules.json`; `fileTriggers` presence does not prove enforcement. OpenCode/Claude discovery needs the file named `SKILL.md`.
+Activation comes from the skill `description` alone; harnesses list it and the model decides. OpenCode/Claude discovery needs the file named `SKILL.md`.
 
 | Prompt | Suggested? |
 |---|---|
