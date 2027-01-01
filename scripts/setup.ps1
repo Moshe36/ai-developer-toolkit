@@ -46,6 +46,8 @@ $links = @(
     @{ link = "$userHome\.config\opencode\AGENTS.md"; target = "$repo\instructions\SHARED.md";                    type = "file" },
     # OpenCode verify-gate plugin (shares hooks\verify-core.mjs)
     @{ link = "$userHome\.config\opencode\plugins\verify-gate"; target = "$repo\opencode\verify-gate";            type = "dir"  },
+    # Codex + Copilot (VS Code, CLI) personal skills
+    @{ link = "$userHome\.agents\skills";             target = "$repo\skills";                                    type = "dir"  },
     # Codex CLI global rules
     @{ link = "$userHome\.codex\AGENTS.md";           target = "$repo\instructions\SHARED.md";                    type = "file" },
     # Copilot IntelliJ

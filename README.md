@@ -60,9 +60,9 @@ No re-run needed. Tools read through the symlinks, so a pull is instantly live.
 |---|---|
 | **Claude Code** | `~/.claude/CLAUDE.md`, `skills/`, `agents/`, `commands/`, `hooks/` |
 | **OpenCode** | `~/.config/opencode/AGENTS.md` (also reads `~/.claude/` natively as fallback) |
-| **Codex CLI** | `~/.codex/AGENTS.md` |
+| **Codex CLI** | `~/.codex/AGENTS.md`, `~/.agents/skills` → `skills/` |
 | **Copilot IntelliJ** | `global-copilot-instructions.md`, `global-agents-instructions.md`, `global-git-commit-instructions.md` |
-| **Copilot VS Code** | `settings.json` patched with `codeGeneration.instructions` → `SHARED.md` + `VSCODE.md`; `commitMessageGeneration.instructions` → `GIT_COMMIT.md` |
+| **Copilot VS Code** | `settings.json` patched with `codeGeneration.instructions` → `SHARED.md` + `VSCODE.md`; `commitMessageGeneration.instructions` → `GIT_COMMIT.md`; skills from `~/.agents/skills` |
 
 ---
 
